@@ -756,3 +756,13 @@ details.grp[open] summary {
 .kv dd { font-family: inherit; font-size: inherit; }
 .panel[data-grp="ctrl"] .kv dd { font-size: 13.5px; }
 .panel[data-grp="ctrl"] .kv dd { font-family: var(--mono); }
+
+/* v1.4.0 – procedure, link, allegati */
+ol.steps { margin: 0; padding-left: 1.4em; display: flex; flex-direction: column; gap: 8px; }
+ol.steps li { padding-left: 4px; line-height: 1.5; }
+ol.steps li::marker { font-weight: 700; color: var(--accent); }
+ul.links, ul.files { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+ul.links a { overflow-wrap: anywhere; }
+ul.files li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.rows .r.step { grid-template-columns: 1fr auto; }
+.rows .r.step textarea { min-height: 52px; }

@@ -40,12 +40,19 @@ const FIELD_HINTS = [
   [/modell|marca/, ['brand', 'model']],
   [/codic|serial|matricol/, ['code']],
   [/stanza|dove|posizion/, ['room']],
-  [/intervent|quando|storic|ultim/, ['log']]
+  [/intervent|quando|storic|ultim/, ['log']],
+  [/telefon|numero|chiamar|email|mail|contatt|indirizz|orari|sito/, ['contact']],
+  [/\blink\b|url|pagina/, ['links']],
+  [/passagg|procedur|come si fa|come fare|istruzion/, ['steps']],
+  [/allegat|pdf|manual/, ['files', 'links']],
+  [/\bstato\b|intendi|significa|vuol dire|perch/, ['status']]
 ];
 const CAT_HINTS = [
   [/lampad|luce|luci|faretto|faretti|piantana|applique|neon|led\b|tubo|plafonier/, 'illuminazione'],
   [/frigo|lavastovigl|lavatric|asciugatric|forno|piano cottura|microonde|cappa|aspirapolver/, 'elettrodomestici'],
   [/fornitor|negozio|idraulico|elettricista|tecnico|ditta/, 'fornitori'],
+  [/manual|scheda tecnica|garanzi|document/, 'manuali'],
+  [/istruzion|procedur|come si/, 'istruzioni'],
   [/ricambi|comprat|acquist|ordinat|pezzo|filtro|batteri/, 'ricambi'],
   [/persiana|tapparella|scena|crestron|home assistant|termostato|sensore/, 'domotica'],
   [/rilevator|allarme|estintore|antifurto|fumo/, 'sicurezza'],
@@ -89,12 +96,14 @@ const KIND_HINTS = [
   [/elettrodomest/, (i) => i.cat === 'elettrodomestici', 'elettrodomestici'],
   [/ricamb|scort/, (i) => i.cat === 'ricambi' || !!i.spare, 'ricambi'],
   [/fornitor|negoz/, (i) => i.cat === 'fornitori', 'fornitori'],
+  [/manual|document|scheda tecnica|garanzi/, (i) => i.cat === 'manuali', 'manuali e documenti'],
+  [/istruzion|procedur|come si fa|come fare/, (i) => i.cat === 'istruzioni', 'istruzioni operative'],
   [/sicurezz|rilevator/, (i) => i.cat === 'sicurezza', 'dispositivi di sicurezza'],
   [/strument|attrezz/, (i) => i.cat === 'strumenti', 'strumenti'],
   [/da fare|da verificare|in sospeso|aperti|cose da/, (i) => OPEN_STATUSES.includes(i.status), 'cose da fare'],
   [/scadenz|revision|scade/, (i) => !!nextDate(i), 'scadenze']
 ];
-const FILLER = /\b(che|quali|quale|quanti|quante|cosa|ho|hai|abbiamo|ci sono|c'?e|dimmi|elenca|mostra|mostrami|fammi vedere|sai|dirmi|tutte?|tutti|le|i|gli|la|il|in|nel|nella|nello|del|della|di|a|al|alla|per|solo|soltanto|e|mi|sono|stanno|sta|presenti|installat[ei])\b/g;
+const FILLER = /\b(telefono|numero|contatti|link|passaggi|procedura|allegati|monta|montata|monto|usa|usata|ha|cioe|spiega|spiegami|invece|ma|ed|per caso|caso|intendi|significa|vuol dire|perche|cos'?e|join|stato|attacco|potenza|watt|kelvin|modello|marca|codice|script|entita|dimmer|fornitore|prezzo|scadenza|dati|info|informazioni|che|quali|quale|quanti|quante|cosa|ho|hai|abbiamo|ci sono|c'?e|dimmi|elenca|mostra|mostrami|fammi vedere|sai|dirmi|tutte?|tutti|le|i|gli|la|il|in|nel|nella|nello|del|della|di|a|al|alla|per|solo|soltanto|e|mi|sono|stanno|sta|presenti|installat[ei])\b/g;
 function parseIntent(text) {
   const t = norm(text);
   let room = '';
@@ -145,6 +154,15 @@ function search(q, limit = 8, pool = data.items) {
   }).filter((r) => r.s > 0).sort((a, b) => b.s - a.s)
     .filter((r, _, arr) => r.s >= arr[0].s * 0.6).slice(0, limit).map((r) => r.it);
 }
+function statusReason(it) {
+  const st = it.status;
+  if (st === 'ok') return 'nessuna azione in sospeso.';
+  const l = it.lamp || {};
+  if (l.sostituzione && /verific|prova|fare|comprare/.test(st)) return `lampadina da sostituire: ${l.sostituzione}${l.criticita ? ` (criticità ${l.criticita.toLowerCase()})` : ''}.`;
+  if (l.attuale && /da identificare|da verificare/i.test(l.attuale)) return `${l.attuale}.`;
+  const first = (it.notes || '').split(/\n|\. /)[0];
+  return first ? `${first}.` : 'vedi le note della scheda.';
+}
 function relevantFields(q, it) {
   const t = norm(q);
   const paths = new Set();
@@ -156,6 +174,10 @@ function relevantFields(q, it) {
     return { supplier: 'Fornitore', price: 'Prezzo', expiry: 'Scadenza', brand: 'Marca', model: 'Modello', code: 'Codice', room: 'Stanza' }[p] || p;
   };
   paths.forEach((p) => {
+    if (p === 'status') { out.push(['Stato', `${(statusOf(it.status) || {}).label || it.status} — ${statusReason(it)}`]); return; }
+    if (p === 'links') { linksOf(it).forEach((l) => out.push([l.label || 'Link', l.url])); return; }
+    if (p === 'steps') { (it.steps || []).forEach((x, n) => out.push([`Passo ${n + 1}`, x])); return; }
+    if (p === 'files') { (it.files || []).forEach((f) => out.push(['Allegato', f.name])); return; }
     if (p === 'log') { const l = (it.log || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''))[0]; if (l) out.push(['Ultimo intervento', `${fmtDate(l.date)} ${l.text}`]); return; }
     if (GROUPS[p]) { Object.entries(it[p] || {}).forEach(([k, v]) => out.push([label(`${p}.${k}`), (GROUPS[p].fields.find((f) => f[0] === k) || [])[3] === 'date' ? fmtDate(v) : v])); return; }
     const v = getPath(it, p); if (v) out.push([label(p), /expiry|prossima/.test(p) ? fmtDate(v) : v]);
@@ -208,6 +230,15 @@ function localReply(text) {
     if (!res.length) return { text: 'Non ho capito a quale scheda si riferisce l\'intervento. Prova a citare la stanza o il nome della luce/apparecchio.' };
     const date = /\bieri\b/.test(t) ? new Date(Date.now() - 864e5).toISOString().slice(0, 10) : today();
     return { text: `Registro l'intervento su "${res[0].title}"${res[0].room ? ' (' + res[0].room + ')' : ''}?`, action: { tipo: 'intervento', id: res[0].id, testo: text.trim(), data: date }, alt: res.slice(1) };
+  }
+  const deictic = /\b(quest[aoie]|quell[aoie]|su[aoie]|stess[ao]|lei|lui|ce l'?ha)\b/.test(t) || /^(e|ed|ma|invece)\b/.test(t);
+  const clarify = /\b(intendi|significa|vuol dire|perche|cioe|spiega)/.test(t);
+  const fieldHint = FIELD_HINTS.some(([re]) => re.test(t));
+  const pi = parseIntent(text);
+  const contextual = deictic || clarify || (!pi.room && !pi.rest && (fieldHint || !pi.kinds.length));
+  if (ui.lastItems && ui.lastItems.length && contextual) {
+    const res = ui.lastItems.slice(0, 3);
+    return { text: res.length === 1 ? `Su ${res[0].title}${res[0].room ? ' (' + res[0].room + ')' : ''}:` : 'Sulle schede di prima:', items: res, query: text };
   }
   const r = smartSearch(text, 5);
   const res = r.items;
@@ -269,6 +300,8 @@ function compactItem(it) {
     (it.code ? ` | codice=${it.code}` : '') + (it.supplier ? ` | fornitore=${it.supplier}` : '') + (it.price ? ` | prezzo=${it.price}` : '') +
     (it.expiry ? ` | scadenza=${it.expiry}` : '') +
     Object.entries(GROUPS).map(([g, def]) => it[g] ? ` | ${def.title.toLowerCase()}: ${kv(it[g])}` : '').join('') +
+    (linksOf(it).length ? ` | link: ${linksOf(it).map((l) => `${l.label} ${l.url}`).join('; ')}` : '') +
+    ((it.steps || []).length ? ` | passaggi: ${it.steps.map((x, n) => `${n + 1}) ${x}`).join(' ')}` : '') +
     ((it.specs || []).length ? ` | specifiche: ${it.specs.map((s) => `${s.k}=${s.v}`).join('; ')}` : '') +
     (it.notes ? ` | note: ${it.notes.replace(/\s+/g, ' ').slice(0, 160)}` : '') + (logs ? ` | interventi: ${logs}` : '');
 }
@@ -296,6 +329,7 @@ function parseAction(text) {
 async function aiReply(text, bubble) {
   const sr = smartSearch(text, 5);
   const ctx = sr.items.slice(0, sr.list ? 12 : 5);
+  if (/\b(quest[aoie]|quell[aoie]|su[aoie])\b/.test(norm(text)) && ui.lastItems) ui.lastItems.slice(0, 3).reverse().forEach((it) => { if (!ctx.includes(it)) ctx.unshift(it); });
   // includi anche le schede citate nei messaggi precedenti
   (ui.chat || []).slice(-4).forEach((m) => (m.items || []).forEach((it) => { if (!ctx.includes(it) && ctx.length < 6) ctx.push(it); }));
   const history = (ui.chat || []).slice(-5, -1).filter((m) => m.text).map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.raw || m.text }));
@@ -428,8 +462,9 @@ function renderAssistant() {
 }
 async function sendChat(text) {
   ui.chat = ui.chat || [];
+  const remember = () => { const last = ui.chat[ui.chat.length - 1]; if (last && last.items && last.items.length) ui.lastItems = last.items; };
   ui.chat.push({ role: 'user', text });
-  if (!ai.engine) { ui.chat.push({ role: 'bot', ...localReply(text) }); renderAssistant(); return; }
+  if (!ai.engine) { ui.chat.push({ role: 'bot', ...localReply(text) }); remember(); renderAssistant(); return; }
   ai.busy = true;
   const m = { role: 'bot', text: '…' };
   ui.chat.push(m); renderAssistant();
@@ -445,7 +480,7 @@ async function sendChat(text) {
       ? '⚠️ La scheda grafica ha interrotto l\'AI, che ho spento. Puoi riattivarla dall\'alto. Intanto ecco la ricerca locale:\n'
       : `AI non disponibile (${e.message}). Ricerca locale:\n`) + loc.text });
   }
-  ai.busy = false; renderAssistant();
+  ai.busy = false; remember(); renderAssistant();
 }
 // Ricarica automatica del modello se era già stato attivato (usa la cache del browser)
 function maybeAutoloadAI() { /* disattivato: il modello si avvia solo su richiesta esplicita */ }

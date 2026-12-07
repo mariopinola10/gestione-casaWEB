@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.4.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -20,6 +20,8 @@ const CATS = [
   { id: 'interventi', label: 'Interventi', icon: '🛠️' },
   { id: 'fornitori', label: 'Fornitori', icon: '🏪' },
   { id: 'strumenti', label: 'Strumenti', icon: '🧰' },
+  { id: 'manuali', label: 'Manuali e documenti', icon: '📘' },
+  { id: 'istruzioni', label: 'Istruzioni operative', icon: '📋' },
   { id: 'note', label: 'Note', icon: '📝' }
 ];
 const STATUSES = [
@@ -74,8 +76,30 @@ const GROUPS = {
     title: 'Ricambio: dove va', icon: '🔁', openFor: ['ricambi'], showFor: ['ricambi'],
     fields: [['per', 'Da installare / installato su', '', 'item'], ['dove', 'Dove è conservato'], ['stato', 'Stato ricambio', 'in casa, da comprare, installato…'],
       ['scorte', 'Quantità di scorta']]
+  },
+  contact: {
+    title: 'Contatti fornitore', icon: '📇', openFor: ['fornitori'], showFor: ['fornitori'],
+    fields: [['referente', 'Referente'], ['telefono', 'Telefono', '', 'tel'], ['email', 'Email', '', 'email'], ['sito', 'Sito web', 'https://…', 'url'],
+      ['indirizzo', 'Indirizzo'], ['orari', 'Orari'], ['fornisce', 'Cosa fornisce', 'es. materiale elettrico, lampadine'],
+      ['esperienza', 'Come ci siamo trovati', 'tempi, prezzi, assistenza…']]
+  },
+  doc: {
+    title: 'Documento', icon: '📘', openFor: ['manuali'], showFor: ['manuali'],
+    fields: [['tipo', 'Tipo', 'manuale, scheda tecnica, garanzia, schema, fattura…'], ['per', 'Riferito a', '', 'item'],
+      ['lingua', 'Lingua'], ['pagine', 'Pagine utili / note']]
+  },
+  howto: {
+    title: 'Istruzione operativa', icon: '📋', openFor: ['istruzioni'], showFor: ['istruzioni'],
+    fields: [['per', 'Riferita a', '', 'item'], ['durata', 'Tempo indicativo'], ['attrezzi', 'Attrezzi e materiali'],
+      ['sicurezza', 'Sicurezza e avvertenze']]
   }
 };
+const REL_LABEL = { spare: '🔁 Ricambi', doc: '📘 Manuali e documenti', howto: '📋 Istruzioni' };
+function linksOf(it) { return [...(it.links || []), ...(it.link ? [{ label: 'Link', url: it.link }] : [])].filter((l) => l.url); }
+function supplierCard(name) {
+  const n = (name || '').trim().toLowerCase();
+  return n ? data.items.find((i) => i.cat === 'fornitori' && i.title.trim().toLowerCase() === n) : null;
+}
 const groupVisible = (g, it) => !GROUPS[g].showFor || GROUPS[g].showFor.includes(it.cat) || Object.values(it[g] || {}).some(Boolean);
 const fieldLabel = (g, k) => (GROUPS[g].fields.find((f) => f[0] === k) || [k, k])[1];
 function nextDate(it) {
@@ -290,6 +314,65 @@ async function addPhotos(it, files) {
   if (ok) { it.updated = new Date().toISOString(); persist(); toast(`${ok} foto aggiunte`); }
   renderItem(it.id);
 }
+const MIME = { pdf: 'application/pdf', jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', txt: 'text/plain', html: 'text/html', csv: 'text/csv' };
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result).split(',')[1]);
+    r.onerror = () => reject(new Error('File non leggibile'));
+    r.readAsDataURL(file);
+  });
+}
+async function addFiles(it, files) {
+  if (!files.length) return;
+  if (!ghConfigured()) { toast('Per gli allegati serve la sincronizzazione GitHub (⚙️ Impostazioni)'); return; }
+  it.files = it.files || [];
+  let ok = 0;
+  for (const file of files) {
+    if (file.size > 25 * 1024 * 1024) { toast(`${file.name}: troppo grande (max 25 MB)`); continue; }
+    try {
+      toast(`Carico ${file.name}…`);
+      const safe = file.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^\w.-]+/g, '_');
+      const path = `files/${it.id}/${Date.now().toString(36)}-${safe}`;
+      const r = await fetch(ghUrlFor(path), {
+        method: 'PUT', headers: { ...ghHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: `Allegato ${it.title}: ${file.name}`, content: await fileToBase64(file), branch: cfg.branch || 'main' })
+      });
+      if (!r.ok) throw await ghError(r);
+      it.files.push({ path, name: file.name, size: file.size, date: today() });
+      ok++;
+    } catch (e) { toast(e.message); }
+  }
+  if (ok) { it.updated = new Date().toISOString(); persist(); toast(`${ok} allegati aggiunti`); }
+  renderItem(it.id);
+}
+async function openFile(f) {
+  if (!ghConfigured()) return toast('Configura GitHub per aprire gli allegati');
+  const w = window.open('', '_blank');
+  try {
+    const r = await fetch(`${ghUrlFor(f.path)}?${ghRef()}`, { headers: ghHeaders({ Accept: 'application/vnd.github.raw+json' }) });
+    if (!r.ok) throw await ghError(r);
+    const ext = (f.name.split('.').pop() || '').toLowerCase();
+    const blob = new Blob([await r.arrayBuffer()], { type: MIME[ext] || 'application/octet-stream' });
+    const url = URL.createObjectURL(blob);
+    if (MIME[ext] && w) { w.location.href = url; }
+    else { if (w) w.close(); const a = document.createElement('a'); a.href = url; a.download = f.name; a.click(); }
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  } catch (e) { if (w) w.close(); toast(e.message); }
+}
+async function deleteFile(it, idx) {
+  const f = it.files[idx];
+  if (!f || !confirm(`Eliminare l'allegato "${f.name}"?`)) return;
+  try {
+    const m = await fetch(`${ghUrlFor(f.path)}?${ghRef()}`, { headers: ghHeaders() });
+    if (m.ok) {
+      const { sha } = await m.json();
+      await fetch(ghUrlFor(f.path), { method: 'DELETE', headers: { ...ghHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: `Rimosso allegato ${f.name}`, sha, branch: cfg.branch || 'main' }) });
+    }
+  } catch { /* il riferimento viene comunque rimosso */ }
+  it.files.splice(idx, 1); it.updated = new Date().toISOString(); persist(); renderItem(it.id);
+}
 async function photoSrc(p) {
   if (p.data) return p.data;
   if (!p.path) return '';
@@ -373,6 +456,7 @@ function matches(it) {
   else if (ui.cat !== 'tutto' && it.cat !== ui.cat) return false;
   if (ui.q) {
     const hay = [it.title, it.brand, it.model, it.code, it.room, it.house, it.supplier, it.notes, groupText(it),
+      ...linksOf(it).map((l) => `${l.label} ${l.url}`), ...(it.steps || []), ...(it.files || []).map((f) => f.name),
       ...(it.tags || []), ...(it.specs || []).map((s) => `${s.k} ${s.v}`), ...(it.log || []).map((l) => l.text)]
       .join(' ').toLowerCase();
     if (!ui.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) return false;
@@ -476,14 +560,17 @@ function renderItem(id) {
   const rows = [
     ['Stanza', it.room], ['Casa', data.houses.length > 1 ? it.house : ''], ['Marca', it.brand], ['Modello', it.model], ['Codice / S.N.', it.code],
     ['Stato', st ? `<span class="badge ${st.cls}">${esc(st.label)}</span>` : '', true],
-    ['Data', fmtDate(it.date)], ['Scadenza', fmtDate(it.expiry)], ['Fornitore', it.supplier], ['Prezzo', it.price],
+    ['Data', fmtDate(it.date)], ['Scadenza', fmtDate(it.expiry)],
+    ['Fornitore', it.supplier ? (supplierCard(it.supplier) ? `<a href="#/item/${esc(supplierCard(it.supplier).id)}">${esc(it.supplier)}</a>` : esc(it.supplier)) : '', true], ['Prezzo', it.price],
     ['Valutazione', it.rating ? `<span class="stars">${'★'.repeat(it.rating)}${'☆'.repeat(5 - it.rating)}</span>` : '', true],
-    ['Link', it.link ? `<a href="${esc(it.link)}" target="_blank" rel="noopener">apri ↗</a>` : '', true],
     ['Tag', (it.tags || []).join(', ')]
   ].filter((r) => r[1]);
   const fmtVal = (g, k, v) => {
     const f = GROUPS[g].fields.find((x) => x[0] === k) || [];
     if (f[3] === 'date') return esc(fmtDate(v));
+    if (f[3] === 'tel') return `<a href="tel:${esc(v.replace(/\s+/g, ''))}">${esc(v)}</a>`;
+    if (f[3] === 'email') return `<a href="mailto:${esc(v)}">${esc(v)}</a>`;
+    if (f[3] === 'url') return `<a href="${esc(/^https?:/i.test(v) ? v : 'https://' + v)}" target="_blank" rel="noopener">${esc(v)} ↗</a>`;
     if (f[3] === 'item') { const t = data.items.find((i) => i.id === v); return t ? `<a href="#/item/${esc(t.id)}">${esc(t.title)}${t.room ? ' · ' + esc(t.room) : ''}</a>` : esc(v); }
     return esc(v);
   };
@@ -492,8 +579,22 @@ function renderItem(id) {
     const r = def.fields.filter(([k]) => vals[k]).map(([k, label]) => [label, fmtVal(g, k, vals[k]), true]);
     return r.length ? `<div class="panel" data-grp="${g}"><h2>${def.icon} ${esc(def.title)}</h2>${kvHtml(r)}</div>` : '';
   }).join('');
-  const spares = data.items.filter((i) => i.spare && i.spare.per === it.id);
-  const sparesHtml = spares.length ? `<div class="panel"><h2>🔁 Ricambi e scorte per questa scheda</h2><div class="list">${spares.map(cardHtml).join('')}</div></div>` : '';
+  const relHtml = Object.entries(REL_LABEL).map(([g, label]) => {
+    const rel = data.items.filter((i) => i[g] && i[g].per === it.id);
+    return rel.length ? `<div class="panel"><h2>${label} collegati</h2><div class="list">${rel.map(cardHtml).join('')}</div></div>` : '';
+  }).join('');
+  const buys = it.cat === 'fornitori' ? data.items.filter((i) => i.id !== it.id &&
+    [i.supplier, i.lamp && i.lamp.fornitore].some((x) => x && x.trim().toLowerCase() === it.title.trim().toLowerCase())) : [];
+  const buysHtml = buys.length ? `<div class="panel"><h2>🛒 Acquisti da questo fornitore</h2><div class="list">${buys.map(cardHtml).join('')}</div></div>` : '';
+  const steps = (it.steps || []).filter(Boolean);
+  const stepsHtml = steps.length ? `<div class="panel"><h2>📋 Procedura</h2><ol class="steps">${steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol></div>` : '';
+  const links = linksOf(it);
+  const linksHtml = links.length ? `<div class="panel"><h2>🔗 Link</h2><ul class="links">${links.map((l) => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label || l.url)} ↗</a></li>`).join('')}</ul></div>` : '';
+  const files = it.files || [];
+  const filesHtml = `<div class="panel"><h2>📎 Allegati</h2>
+      ${files.length ? `<ul class="files">${files.map((f, i) => `<li><button class="btn small" data-file="${i}">📄 ${esc(f.name)}</button> <span class="hint">${esc(fmtDate(f.date))}${f.size ? ' · ' + Math.round(f.size / 1024) + ' KB' : ''}</span> <button class="btn small danger" data-delfile="${i}" aria-label="Elimina allegato">✕</button></li>`).join('')}</ul>` : '<div class="hint">Nessun allegato (PDF, manuali, schemi…).</div>'}
+      <label class="btn small" style="display:inline-block;margin-top:8px">📎 Allega file<input type="file" id="fFile" multiple hidden></label>
+    </div>`;
   const specs = (it.specs || []).filter((s) => s.k || s.v);
   const log = (it.log || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const photos = it.photos || [];
@@ -504,8 +605,12 @@ function renderItem(id) {
       ${it.notes ? `<h3>Note</h3><div class="notes">${esc(it.notes)}</div>` : ''}
     </div>
     ${groupsHtml}
-    ${sparesHtml}
+    ${stepsHtml}
+    ${relHtml}
+    ${buysHtml}
+    ${linksHtml}
     ${specs.length ? `<div class="panel"><h2>Specifiche</h2>${kvHtml(specs.map((s) => [s.k, s.v]))}</div>` : ''}
+    ${filesHtml}
     <div class="panel">
       <h2>📷 Foto</h2>
       <div class="photos">${photos.map((p, i) => `<button class="thumb" data-ph="${i}" aria-label="Foto ${i + 1}"><img alt="" data-ph-img="${i}"></button>`).join('')}</div>
@@ -527,13 +632,24 @@ function renderItem(id) {
       <button class="btn danger" id="bDel">🗑 Elimina</button>
       <button class="btn" id="bBack">← Indietro</button>
     </div>`;
+  let photoErr = false;
+  const needsGh = photos.some((p) => p.path && !p.data);
+  if (needsGh && !ghConfigured()) {
+    $('.photos').insertAdjacentHTML('afterend', '<p class="hint">⚠️ Le foto sono nel repository GitHub: configura la sincronizzazione in ⚙️ Impostazioni per vederle.</p>');
+  }
   photos.forEach((p, i) => {
     photoSrc(p).then((s) => { const im = $(`[data-ph-img="${i}"]`); if (im && s) im.src = s; })
-      .catch(() => { const im = $(`[data-ph-img="${i}"]`); if (im) im.parentElement.classList.add('broken'); });
+      .catch((e) => {
+        const im = $(`[data-ph-img="${i}"]`); if (im) { im.parentElement.classList.add('broken'); im.parentElement.title = e.message; }
+        if (!photoErr) { photoErr = true; toast(/404/.test(e.message) ? `Foto non trovata su GitHub: ${p.path}` : `Errore foto: ${e.message}`); }
+      });
   });
   $('#app').querySelectorAll('[data-ph]').forEach((b) => b.onclick = () => openViewer(it, Number(b.dataset.ph)));
   $('#app').querySelectorAll('.card').forEach((c) => c.onclick = () => go(`/item/${c.dataset.id}`));
   $('#fPhoto').onchange = (e) => addPhotos(it, [...e.target.files]);
+  $('#fFile').onchange = (e) => addFiles(it, [...e.target.files]);
+  $('#app').querySelectorAll('[data-file]').forEach((b) => b.onclick = () => openFile(it.files[Number(b.dataset.file)]));
+  $('#app').querySelectorAll('[data-delfile]').forEach((b) => b.onclick = () => deleteFile(it, Number(b.dataset.delfile)));
   $('#bEdit').onclick = () => go(`/edit/${it.id}`);
   $('#bBack').onclick = () => history.length > 1 ? history.back() : go('/');
   $('#bDup').onclick = () => {
@@ -560,6 +676,12 @@ function rowSpec(s = { k: '', v: '' }) {
 }
 function rowLog(l = { date: today(), text: '' }) {
   return `<div class="r log"><input type="date" value="${esc(l.date)}" data-d><input placeholder="Cosa è stato fatto" value="${esc(l.text)}" data-t><button type="button" class="btn small" data-rm>✕</button></div>`;
+}
+function rowLink(l = { label: '', url: '' }) {
+  return `<div class="r"><input placeholder="Descrizione (es. Manuale PDF)" value="${esc(l.label)}" data-lk><input type="url" placeholder="https://…" value="${esc(l.url)}" data-lu><button type="button" class="btn small" data-rm>✕</button></div>`;
+}
+function rowStep(t = '') {
+  return `<div class="r step"><textarea rows="2" placeholder="Cosa fare in questo passaggio" data-st>${esc(t)}</textarea><button type="button" class="btn small" data-rm>✕</button></div>`;
 }
 function renderEdit(id, presetCat) {
   const isNew = !id;
@@ -610,22 +732,27 @@ function renderEdit(id, presetCat) {
       <div class="field"><label>Scadenza (garanzia, sostituzione…)</label><input type="date" name="expiry" value="${esc(it.expiry)}"></div>
     </div>
     <div class="row2">
-      <div class="field"><label>Fornitore / negozio</label><input name="supplier" value="${esc(it.supplier)}"></div>
+      <div class="field"><label>Fornitore / negozio</label><input name="supplier" list="supList" value="${esc(it.supplier)}"><datalist id="supList">${data.items.filter((i) => i.cat === 'fornitori').map((i) => `<option value="${esc(i.title)}">`).join('')}</datalist></div>
       <div class="field"><label>Prezzo</label><input name="price" value="${esc(it.price)}" placeholder="es. 59,40 €"></div>
     </div>
-    <div class="row2">
-      <div class="field"><label>Valutazione</label><select name="rating"><option value="">—</option>${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${it.rating === n ? 'selected' : ''}>${'★'.repeat(n)}</option>`).join('')}</select></div>
-      <div class="field"><label>Link</label><input name="link" type="url" value="${esc(it.link)}" placeholder="https://…"></div>
-    </div>
+    <div class="field"><label>Valutazione</label><select name="rating"><option value="">—</option>${[1, 2, 3, 4, 5].map((n) => `<option value="${n}" ${it.rating === n ? 'selected' : ''}>${'★'.repeat(n)}</option>`).join('')}</select></div>
     <div class="field"><label>Tag (separati da virgola)</label><input name="tags" value="${esc((it.tags || []).join(', '))}"></div>
     <div class="field"><label>Note</label><textarea name="notes">${esc(it.notes)}</textarea></div>
+    <div data-steps ${it.cat === 'istruzioni' || (it.steps || []).length ? '' : 'hidden'}>
+      <h3>📋 Passaggi della procedura</h3>
+      <div class="rows" id="steps">${(it.steps || []).map(rowStep).join('')}</div>
+      <button type="button" class="btn small" id="addStep">＋ Passaggio</button>
+    </div>
+    <h3>🔗 Link</h3>
+    <div class="rows" id="links">${linksOf(it).map(rowLink).join('')}</div>
+    <button type="button" class="btn small" id="addLink">＋ Link</button>
     <h3>Specifiche</h3>
     <div class="rows" id="specs">${(it.specs || []).map(rowSpec).join('')}</div>
     <button type="button" class="btn small" id="addSpec">＋ Specifica</button>
     <h3>Interventi e storico</h3>
     <div class="rows" id="logs">${(it.log || []).map(rowLog).join('')}</div>
     <button type="button" class="btn small" id="addLog">＋ Intervento</button>
-    <p class="hint">Le foto si aggiungono dalla scheda, dopo il salvataggio.</p>
+    <p class="hint">Foto e allegati si aggiungono dalla scheda, dopo il salvataggio.</p>
     <div class="actions">
       <button class="btn primary" type="submit">💾 Salva</button>
       <button class="btn" type="button" id="bCancel">Annulla</button>
@@ -635,9 +762,12 @@ function renderEdit(id, presetCat) {
   wireRm();
   $('#f [name=cat]').onchange = (e) => {
     $('#app').querySelectorAll('[data-grp]').forEach((el) => { el.hidden = !groupVisible(el.dataset.grp, { ...it, cat: e.target.value }); });
+    if (e.target.value === 'istruzioni') $('[data-steps]').hidden = false;
   };
   $('#addSpec').onclick = () => { $('#specs').insertAdjacentHTML('beforeend', rowSpec()); wireRm(); };
   $('#addLog').onclick = () => { $('#logs').insertAdjacentHTML('beforeend', rowLog()); wireRm(); };
+  $('#addLink').onclick = () => { $('#links').insertAdjacentHTML('beforeend', rowLink()); wireRm(); };
+  $('#addStep').onclick = () => { $('#steps').insertAdjacentHTML('beforeend', rowStep()); wireRm(); };
   $('#bCancel').onclick = () => go(isNew ? '/' : `/item/${it.id}`);
   $('#f').onsubmit = (e) => {
     e.preventDefault();
@@ -653,13 +783,18 @@ function renderEdit(id, presetCat) {
       title: get('title'), cat: get('cat'), status: get('status'), house: get('house'), room: get('room'),
       brand: get('brand'), model: get('model'), code: get('code'), date: get('date'), expiry: get('expiry'),
       supplier: get('supplier'), price: get('price'), rating: get('rating') ? Number(get('rating')) : null,
-      link: get('link'), notes: get('notes'), ...groups,
+      notes: get('notes'), ...groups,
+      links: [...$('#links').children].map((r) => ({ label: $('[data-lk]', r).value.trim(), url: $('[data-lu]', r).value.trim() })).filter((l) => l.url),
+      steps: [...$('#steps').children].map((r) => $('[data-st]', r).value.trim()).filter(Boolean),
       tags: get('tags').split(',').map((t) => t.trim()).filter(Boolean),
       specs: [...$('#specs').children].map((r) => ({ k: $('[data-k]', r).value.trim(), v: $('[data-v]', r).value.trim() })).filter((s) => s.k || s.v),
       log: [...$('#logs').children].map((r) => ({ date: $('[data-d]', r).value, text: $('[data-t]', r).value.trim() })).filter((l) => l.text),
       updated: new Date().toISOString()
     });
     Object.keys(GROUPS).forEach((g) => { if (!it[g]) delete it[g]; });
+    delete it.link;
+    if (!it.links.length) delete it.links;
+    if (!it.steps.length) delete it.steps;
     if (isNew) data.items.push(it);
     persist(); toast('Salvato'); go(`/item/${it.id}`);
   };
