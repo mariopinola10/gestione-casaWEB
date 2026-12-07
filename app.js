@@ -4,7 +4,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -469,18 +469,25 @@ function renderSettings() {
     });
     data.houses = next; ui.house = 'tutte'; persist(); toast('Case aggiornate');
   };
-  $('#fg').onsubmit = (e) => {
-    e.preventDefault();
-    const fd = new FormData(e.target);
-    cfg = {
+  const saveCfg = (silent) => {
+    const fd = new FormData($('#fg'));
+    const next = {
       owner: fd.get('owner').toString().trim(), repo: fd.get('repo').toString().trim(),
       path: fd.get('path').toString().trim() || 'data.json', branch: fd.get('branch').toString().trim() || 'main',
       token: fd.get('token').toString().trim(), autoSync: fd.get('autoSync') === 'on'
     };
-    meta.sha = null; safeSet(LS_CFG, cfg); safeSet(LS_META, meta); updateSyncBadge(); toast('Configurazione salvata');
+    const changed = ['owner', 'repo', 'path', 'branch', 'token'].some((k) => next[k] !== cfg[k]);
+    cfg = next;
+    if (changed) meta.sha = null;
+    safeSet(LS_CFG, cfg); safeSet(LS_META, meta); updateSyncBadge();
+    const missing = [['owner', 'Utente'], ['repo', 'Repository'], ['token', 'Token']].filter(([k]) => !cfg[k]).map(([, l]) => l);
+    if (missing.length) { toast('Manca: ' + missing.join(', ')); return false; }
+    if (!silent) toast('Configurazione salvata');
+    return true;
   };
-  $('#bPull').onclick = () => ghPull();
-  $('#bPush').onclick = () => ghPush();
+  $('#fg').onsubmit = (e) => { e.preventDefault(); saveCfg(false); };
+  $('#bPull').onclick = () => { if (saveCfg(true)) ghPull(); };
+  $('#bPush').onclick = () => { if (saveCfg(true)) ghPush(); };
   $('#bExport').onclick = () => {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
