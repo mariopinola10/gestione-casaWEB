@@ -1,19 +1,21 @@
 /* Casa – Registro di casa
  * Web app statica (PWA): dati in localStorage, sincronizzazione opzionale
  * con un file JSON in un repository GitHub (anche privato) tramite API.
+ * Le foto vengono salvate nello stesso repository dati (cartella photos/).
  */
 'use strict';
 
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.1.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
 
 const CATS = [
+  { id: 'illuminazione', label: 'Luci e lampade', icon: '💡' },
   { id: 'elettrodomestici', label: 'Elettrodomestici', icon: '🧊' },
   { id: 'impianti', label: 'Impianti', icon: '⚡' },
+  { id: 'domotica', label: 'Domotica', icon: '🎛️' },
   { id: 'sicurezza', label: 'Sicurezza', icon: '🚨' },
-  { id: 'illuminazione', label: 'Luci e lampadine', icon: '💡' },
   { id: 'ricambi', label: 'Ricambi e acquisti', icon: '🔩' },
   { id: 'interventi', label: 'Interventi', icon: '🛠️' },
   { id: 'fornitori', label: 'Fornitori', icon: '🏪' },
@@ -23,19 +25,44 @@ const CATS = [
 const STATUSES = [
   { id: 'ok', label: 'OK', cls: 'ok' },
   { id: 'da-fare', label: 'Da fare', cls: 'warn' },
+  { id: 'in-prova', label: 'In prova', cls: '' },
   { id: 'in-corso', label: 'In corso', cls: '' },
+  { id: 'da-verificare', label: 'Da verificare', cls: 'warn' },
   { id: 'da-comprare', label: 'Da comprare', cls: 'warn' },
   { id: 'da-rendere', label: 'Da rendere', cls: 'danger' },
   { id: 'guasto', label: 'Guasto', cls: 'danger' },
   { id: 'dismesso', label: 'Dismesso', cls: 'muted' }
 ];
-const OPEN_STATUSES = ['da-fare', 'in-corso', 'da-comprare', 'da-rendere', 'guasto'];
+const OPEN_STATUSES = ['da-fare', 'in-prova', 'in-corso', 'da-verificare', 'da-comprare', 'da-rendere', 'guasto'];
+
+// Gruppi di campi opzionali (mostrati solo se compilati)
+const GROUPS = {
+  lamp: {
+    title: 'Lampada', icon: '💡', openFor: ['illuminazione'],
+    fields: [
+      ['apparecchio', 'Apparecchio (marca/codice)'], ['attacco', 'Attacco', 'es. E27, R7s, 2G11, G5'],
+      ['potenza', 'Potenza', 'es. 36 W'], ['kelvin', 'Temperatura colore', 'es. 3000 K / 830'],
+      ['dimensioni', 'Lunghezza / dimensioni', 'es. 1149 mm'], ['qta', 'Quantità'],
+      ['dimmerabile', 'Dimmerabile', 'sì / no / da verificare'], ['attuale', 'Lampada attuale'],
+      ['sostituzione', 'Sostituzione LED'], ['criticita', 'Criticità', 'Alta / Media / Bassa']
+    ]
+  },
+  ctrl: {
+    title: 'Comando e join', icon: '🎛️', openFor: ['illuminazione', 'domotica'],
+    fields: [
+      ['tipo', 'Tipo comando', 'Dimmer, On/Off, Scena, RGB, Persiana…'], ['modulo', 'Modulo / canale', 'es. DIN-1DIM4 ch2'],
+      ['joinCmd', 'Join comando (CIP)'], ['joinFb', 'Join feedback (CIP)'], ['joinXml', 'Join XML'],
+      ['joinAp2', 'Join AP2 / EISC'], ['haEntity', 'Entità Home Assistant'], ['script', 'Script bridge']
+    ]
+  }
+};
 
 /* ---------- Stato ---------- */
 let data = null;      // { version, updated, houses: [], items: [] }
 let cfg = {};         // { owner, repo, path, branch, token, autoSync }
 let meta = {};        // { sha, dirty, lastSync }
-const ui = { cat: 'tutto', q: '', house: 'tutte' };
+const ui = { cat: 'tutto', q: '', house: 'tutte', room: 'tutte' };
+const photoCache = new Map();
 
 /* ---------- Utility ---------- */
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -55,18 +82,26 @@ function daysTo(d) {
   const n = new Date(today() + 'T00:00:00');
   return Math.round((t - n) / 86400000);
 }
+function lastLog(it) {
+  return (it.log || []).map((l) => l.date).filter(Boolean).sort().pop() || '';
+}
 function toast(msg) {
   const t = $('#toast');
   t.textContent = msg;
   t.classList.add('show');
   clearTimeout(toast._t);
-  toast._t = setTimeout(() => t.classList.remove('show'), 2600);
+  toast._t = setTimeout(() => t.classList.remove('show'), 2800);
 }
 function safeGet(key, fallback) {
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
 }
 function safeSet(key, val) {
-  try { localStorage.setItem(key, JSON.stringify(val)); } catch (e) { toast('Impossibile salvare sul dispositivo'); }
+  try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch (e) { toast('Spazio sul dispositivo esaurito: configura GitHub per le foto'); return false; }
+}
+function normalize(d) {
+  if (!Array.isArray(d.houses) || !d.houses.length) d.houses = ['Casa'];
+  if (!Array.isArray(d.items)) d.items = [];
+  return d;
 }
 
 /* ---------- Persistenza locale ---------- */
@@ -83,7 +118,7 @@ async function loadData() {
     }
     safeSet(LS_DATA, data);
   }
-  if (!Array.isArray(data.houses) || !data.houses.length) data.houses = ['Casa'];
+  normalize(data);
 }
 function persist(markDirty = true) {
   data.updated = new Date().toISOString();
@@ -96,14 +131,20 @@ function persist(markDirty = true) {
   }
 }
 
-/* ---------- GitHub sync ---------- */
+/* ---------- GitHub ---------- */
 function ghConfigured() { return !!(cfg.owner && cfg.repo && cfg.path && cfg.token); }
-function ghUrl() {
-  const p = cfg.path.split('/').map(encodeURIComponent).join('/');
+function ghUrlFor(path) {
+  const p = path.split('/').map(encodeURIComponent).join('/');
   return `https://api.github.com/repos/${encodeURIComponent(cfg.owner)}/${encodeURIComponent(cfg.repo)}/contents/${p}`;
 }
-function ghHeaders() {
-  return { Authorization: `Bearer ${cfg.token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+const ghUrl = () => ghUrlFor(cfg.path);
+const ghRef = () => `ref=${encodeURIComponent(cfg.branch || 'main')}`;
+function ghHeaders(extra = {}) {
+  return { Authorization: `Bearer ${cfg.token}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...extra };
+}
+async function ghError(r) {
+  const msg = (await r.json().catch(() => ({}))).message || r.statusText;
+  return new Error(`GitHub ${r.status}: ${msg}`);
 }
 function b64EncodeUtf8(str) {
   const bytes = new TextEncoder().encode(str);
@@ -118,11 +159,19 @@ function b64DecodeUtf8(b64) {
   return new TextDecoder().decode(bytes);
 }
 async function ghFetchRemote() {
-  const r = await fetch(`${ghUrl()}?ref=${encodeURIComponent(cfg.branch || 'main')}`, { headers: ghHeaders(), cache: 'no-store' });
-  if (r.status === 404) return null;
-  if (!r.ok) throw new Error(`GitHub ${r.status}: ${(await r.json().catch(() => ({}))).message || r.statusText}`);
-  const j = await r.json();
-  return { sha: j.sha, data: JSON.parse(b64DecodeUtf8(j.content)) };
+  // Metadati (sha) + contenuto raw: funziona anche oltre 1 MB
+  const m = await fetch(`${ghUrl()}?${ghRef()}`, { headers: ghHeaders(), cache: 'no-store' });
+  if (m.status === 404) return null;
+  if (!m.ok) throw await ghError(m);
+  const j = await m.json();
+  let text;
+  if (j.content && j.encoding === 'base64') text = b64DecodeUtf8(j.content);
+  else {
+    const r = await fetch(`${ghUrl()}?${ghRef()}`, { headers: ghHeaders({ Accept: 'application/vnd.github.raw+json' }), cache: 'no-store' });
+    if (!r.ok) throw await ghError(r);
+    text = await r.text();
+  }
+  return { sha: j.sha, data: JSON.parse(text) };
 }
 async function ghPull(force = false) {
   if (!ghConfigured()) return toast('Configura prima GitHub nelle impostazioni');
@@ -130,12 +179,11 @@ async function ghPull(force = false) {
   setBadge('⏳ scarico…');
   try {
     const remote = await ghFetchRemote();
-    if (!remote) { toast('File non trovato su GitHub: usa "Salva su GitHub" per crearlo'); updateSyncBadge(); return; }
-    data = remote.data;
-    if (!Array.isArray(data.houses) || !data.houses.length) data.houses = ['Casa'];
+    if (!remote) { toast(`File non trovato: controlla utente, repository (${cfg.repo}), branch (${cfg.branch}) e permessi del token`); updateSyncBadge(); return; }
+    data = normalize(remote.data);
     meta = { sha: remote.sha, dirty: false, lastSync: new Date().toISOString() };
     safeSet(LS_DATA, data); safeSet(LS_META, meta);
-    toast('Dati scaricati da GitHub');
+    toast(`Scaricate ${data.items.length} schede da GitHub`);
     route();
   } catch (e) { toast(e.message); }
   updateSyncBadge();
@@ -156,7 +204,7 @@ async function ghPush(silent = false) {
     if (r.status === 409 || r.status === 422) {
       throw new Error('Il file su GitHub è cambiato da un altro dispositivo. Esporta un backup, poi scarica da GitHub.');
     }
-    if (!r.ok) throw new Error(`GitHub ${r.status}: ${(await r.json().catch(() => ({}))).message || r.statusText}`);
+    if (!r.ok) throw await ghError(r);
     const j = await r.json();
     meta = { sha: j.content.sha, dirty: false, lastSync: new Date().toISOString() };
     safeSet(LS_META, meta);
@@ -170,12 +218,112 @@ function updateSyncBadge() {
   setBadge(meta.dirty ? '● da salvare' : '✓ sincronizzato');
 }
 
+/* ---------- Foto ---------- */
+function resizeImage(file, max = 1600, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const scale = Math.min(1, max / Math.max(img.width, img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.width * scale); c.height = Math.round(img.height * scale);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url);
+      resolve(c.toDataURL('image/jpeg', quality));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Immagine non leggibile')); };
+    img.src = url;
+  });
+}
+async function addPhotos(it, files) {
+  if (!files.length) return;
+  if (!ghConfigured() && !confirm('GitHub non è configurato: le foto resteranno solo su questo dispositivo e occupano spazio. Continuare?')) return;
+  it.photos = it.photos || [];
+  let ok = 0;
+  for (const file of files) {
+    try {
+      toast(`Carico foto ${ok + 1}/${files.length}…`);
+      const dataUrl = await resizeImage(file);
+      const name = `${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`;
+      if (ghConfigured()) {
+        const path = `photos/${it.id}/${name}`;
+        const r = await fetch(ghUrlFor(path), {
+          method: 'PUT',
+          headers: { ...ghHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: `Foto ${it.title}`, content: dataUrl.split(',')[1], branch: cfg.branch || 'main' })
+        });
+        if (!r.ok) throw await ghError(r);
+        photoCache.set(path, dataUrl);
+        it.photos.push({ path, date: today(), caption: '' });
+      } else {
+        it.photos.push({ data: dataUrl, date: today(), caption: '' });
+      }
+      ok++;
+    } catch (e) { toast(e.message); }
+  }
+  if (ok) { it.updated = new Date().toISOString(); persist(); toast(`${ok} foto aggiunte`); }
+  renderItem(it.id);
+}
+async function photoSrc(p) {
+  if (p.data) return p.data;
+  if (!p.path) return '';
+  if (photoCache.has(p.path)) return photoCache.get(p.path);
+  if (!ghConfigured()) return '';
+  const r = await fetch(`${ghUrlFor(p.path)}?${ghRef()}`, { headers: ghHeaders({ Accept: 'application/vnd.github.raw+json' }) });
+  if (!r.ok) throw await ghError(r);
+  const url = URL.createObjectURL(await r.blob());
+  photoCache.set(p.path, url);
+  return url;
+}
+async function deletePhoto(it, idx) {
+  const p = it.photos[idx];
+  if (!p || !confirm('Eliminare questa foto?')) return;
+  if (p.path && ghConfigured()) {
+    try {
+      const m = await fetch(`${ghUrlFor(p.path)}?${ghRef()}`, { headers: ghHeaders() });
+      if (m.ok) {
+        const { sha } = await m.json();
+        await fetch(ghUrlFor(p.path), {
+          method: 'DELETE', headers: { ...ghHeaders(), 'Content-Type': 'application/json' },
+          body: JSON.stringify({ message: `Rimossa foto ${it.title}`, sha, branch: cfg.branch || 'main' })
+        });
+      }
+    } catch { /* il riferimento viene comunque rimosso */ }
+  }
+  it.photos.splice(idx, 1);
+  it.updated = new Date().toISOString();
+  persist(); closeViewer(); renderItem(it.id);
+}
+function openViewer(it, idx) {
+  const p = it.photos[idx];
+  const v = document.createElement('div');
+  v.className = 'viewer'; v.id = 'viewer';
+  v.innerHTML = `<img alt=""><div class="vbar">
+    <span class="vcap">${esc(p.caption || '')} ${p.date ? esc(fmtDate(p.date)) : ''}</span>
+    <button class="btn small" data-act="prev">‹</button><button class="btn small" data-act="next">›</button>
+    <button class="btn small danger" data-act="del">🗑</button><button class="btn small" data-act="close">✕</button></div>`;
+  document.body.appendChild(v);
+  photoSrc(p).then((s) => { $('img', v).src = s; }).catch((e) => toast(e.message));
+  v.onclick = (e) => {
+    const a = e.target.dataset.act;
+    if (a === 'close' || e.target === v) closeViewer();
+    else if (a === 'del') deletePhoto(it, idx);
+    else if (a === 'prev' || a === 'next') {
+      const n = (idx + (a === 'next' ? 1 : -1) + it.photos.length) % it.photos.length;
+      closeViewer(); openViewer(it, n);
+    }
+  };
+}
+function closeViewer() { const v = $('#viewer'); if (v) v.remove(); }
+
 /* ---------- Routing ---------- */
 function go(hash) { location.hash = hash; }
 function route() {
+  closeViewer();
   const h = location.hash.replace(/^#/, '') || '/';
   const [, view, id] = h.split('/');
   $('#btnAdd').classList.toggle('hidden', !!view && view !== 'list');
+  window.scrollTo(0, 0);
   if (!view || view === 'list') return renderList();
   if (view === 'item') return renderItem(id);
   if (view === 'edit') return renderEdit(id);
@@ -186,12 +334,18 @@ function route() {
 }
 
 /* ---------- Lista ---------- */
+function groupText(it) {
+  return Object.keys(GROUPS).map((g) => Object.values(it[g] || {}).join(' ')).join(' ');
+}
+function inScope(it) {
+  return (ui.house === 'tutte' || it.house === ui.house) && (ui.room === 'tutte' || (it.room || '') === ui.room);
+}
 function matches(it) {
-  if (ui.house !== 'tutte' && it.house !== ui.house) return false;
+  if (!inScope(it)) return false;
   if (ui.cat === 'aperti') { if (!OPEN_STATUSES.includes(it.status)) return false; }
   else if (ui.cat !== 'tutto' && it.cat !== ui.cat) return false;
   if (ui.q) {
-    const hay = [it.title, it.brand, it.model, it.code, it.room, it.house, it.supplier, it.notes,
+    const hay = [it.title, it.brand, it.model, it.code, it.room, it.house, it.supplier, it.notes, groupText(it),
       ...(it.tags || []), ...(it.specs || []).map((s) => `${s.k} ${s.v}`), ...(it.log || []).map((l) => l.text)]
       .join(' ').toLowerCase();
     if (!ui.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) return false;
@@ -201,8 +355,10 @@ function matches(it) {
 function cardHtml(it) {
   const c = catOf(it.cat);
   const st = statusOf(it.status);
-  const sub = [it.brand, it.model].filter(Boolean).join(' · ') || it.room || '';
+  const sub = [it.brand, it.model].filter(Boolean).join(' · ') || (it.lamp && it.lamp.apparecchio) || '';
   const d = daysTo(it.expiry);
+  const ll = lastLog(it);
+  const joins = it.ctrl && [it.ctrl.joinCmd, it.ctrl.joinAp2].filter(Boolean).join(' · ');
   let exp = '';
   if (d !== null) {
     const cls = d < 0 ? 'danger' : d <= 60 ? 'warn' : 'muted';
@@ -211,12 +367,14 @@ function cardHtml(it) {
   return `<div class="card" data-id="${esc(it.id)}">
     <div class="ico">${c.icon}</div>
     <div class="body">
+      ${it.room ? `<div class="room">📍 ${esc(it.room)}${data.houses.length > 1 ? ' · ' + esc(it.house || '') : ''}</div>` : ''}
       <div class="t">${esc(it.title)}</div>
       ${sub ? `<div class="s">${esc(sub)}</div>` : ''}
       <div class="meta">
         ${st && st.id !== 'ok' ? `<span class="badge ${st.cls}">${esc(st.label)}</span>` : ''}
-        ${it.room ? `<span class="badge muted">📍 ${esc(it.room)}</span>` : ''}
-        ${data.houses.length > 1 ? `<span class="badge muted">🏠 ${esc(it.house || '')}</span>` : ''}
+        ${joins ? `<span class="badge muted">🎛️ ${esc(joins)}</span>` : ''}
+        ${ll ? `<span class="badge muted">🛠 ${esc(fmtDate(ll))}</span>` : ''}
+        ${(it.photos || []).length ? `<span class="badge muted">📷 ${it.photos.length}</span>` : ''}
         ${exp}
       </div>
     </div>
@@ -224,21 +382,34 @@ function cardHtml(it) {
 }
 function renderList() {
   $('#pageTitle').textContent = 'Casa';
-  const items = data.items.filter(matches).sort((a, b) => (b.updated || '').localeCompare(a.updated || ''));
-  const scope = data.items.filter((it) => ui.house === 'tutte' || it.house === ui.house);
+  const sortKey = (i) => `${(i.room || '~').toLowerCase()}|${(i.title || '').toLowerCase()}`;
+  const items = data.items.filter(matches).sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+  const houseScope = data.items.filter((it) => ui.house === 'tutte' || it.house === ui.house);
+  const scope = houseScope.filter(inScope);
   const count = (id) => id === 'tutto' ? scope.length : id === 'aperti'
     ? scope.filter((i) => OPEN_STATUSES.includes(i.status)).length
     : scope.filter((i) => i.cat === id).length;
   const openN = count('aperti');
   const dueN = scope.filter((i) => { const d = daysTo(i.expiry); return d !== null && d <= 60; }).length;
+  const rooms = [...new Set(houseScope.map((i) => i.room).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const chips = [{ id: 'tutto', label: 'Tutto', icon: '' }, { id: 'aperti', label: 'Da fare', icon: '📌' }, ...CATS]
-    .filter((c) => c.id === 'tutto' || c.id === 'aperti' || count(c.id) > 0)
+    .filter((c) => c.id === 'tutto' || c.id === 'aperti' || count(c.id) > 0 || ui.cat === c.id)
     .map((c) => `<button class="chip ${ui.cat === c.id ? 'active' : ''}" data-cat="${c.id}">${c.icon ? c.icon + ' ' : ''}${esc(c.label)}<span class="n">${count(c.id)}</span></button>`).join('');
+  const roomChips = rooms.length
+    ? `<div class="chips rooms">${['tutte', ...rooms].map((r) => `<button class="chip ${ui.room === r ? 'active' : ''}" data-room="${esc(r)}">${r === 'tutte' ? '📍 Tutte le stanze' : esc(r)}</button>`).join('')}</div>`
+    : '';
   const houseSel = data.houses.length > 1
     ? `<div class="chips">${['tutte', ...data.houses].map((h) => `<button class="chip ${ui.house === h ? 'active' : ''}" data-house="${esc(h)}">${h === 'tutte' ? 'Tutte le case' : '🏠 ' + esc(h)}</button>`).join('')}</div>`
     : '';
+  // Raggruppa per stanza
+  let html = '', lastRoom = null;
+  items.forEach((it) => {
+    const r = it.room || 'Senza stanza';
+    if (r !== lastRoom) { html += `<div class="group">${esc(r)}</div>`; lastRoom = r; }
+    html += cardHtml(it);
+  });
   $('#app').innerHTML = `
-    <input class="search" id="q" type="search" placeholder="Cerca: modello, codice, stanza, fornitore…" value="${esc(ui.q)}">
+    <input class="search" id="q" type="search" placeholder="Cerca: modello, join, attacco, stanza…" value="${esc(ui.q)}">
     ${houseSel}
     <div class="summary">
       <div class="stat" data-goto="all"><b>${scope.length}</b><span>schede</span></div>
@@ -246,13 +417,17 @@ function renderList() {
       <div class="stat" data-goto="due"><b>${dueN}</b><span>scadenze ≤ 60 gg</span></div>
     </div>
     <div class="chips">${chips}</div>
-    <div class="list">${items.map(cardHtml).join('') || '<div class="empty">Nessuna scheda trovata.</div>'}</div>`;
-  const act = $('#app .chips .chip.active[data-cat]');
-  if (act) act.scrollIntoView({ inline: 'center', block: 'nearest' });
+    ${roomChips}
+    <div class="list">${html || '<div class="empty">Nessuna scheda trovata.</div>'}</div>`;
+  $('#app').querySelectorAll('.chips').forEach((row) => {
+    const act = $('.chip.active', row);
+    if (act) row.scrollLeft = act.offsetLeft - row.clientWidth / 2 + act.clientWidth / 2;
+  });
   const q = $('#q');
   q.addEventListener('input', () => { ui.q = q.value; const pos = q.selectionStart; renderList(); const nq = $('#q'); nq.focus(); nq.setSelectionRange(pos, pos); });
   $('#app').querySelectorAll('[data-cat]').forEach((b) => b.onclick = () => { ui.cat = b.dataset.cat; renderList(); });
-  $('#app').querySelectorAll('[data-house]').forEach((b) => b.onclick = () => { ui.house = b.dataset.house; renderList(); });
+  $('#app').querySelectorAll('[data-room]').forEach((b) => b.onclick = () => { ui.room = b.dataset.room; renderList(); });
+  $('#app').querySelectorAll('[data-house]').forEach((b) => b.onclick = () => { ui.house = b.dataset.house; ui.room = 'tutte'; renderList(); });
   $('#app').querySelectorAll('.card').forEach((c) => c.onclick = () => go(`/item/${c.dataset.id}`));
   $('#app').querySelectorAll('[data-goto]').forEach((s) => s.onclick = () => {
     const g = s.dataset.goto;
@@ -262,6 +437,9 @@ function renderList() {
 }
 
 /* ---------- Dettaglio ---------- */
+function kvHtml(rows) {
+  return `<dl class="kv">${rows.map(([k, v, raw]) => `<dt>${esc(k)}</dt><dd>${raw ? v : esc(v)}</dd>`).join('')}</dl>`;
+}
 function renderItem(id) {
   const it = data.items.find((i) => i.id === id);
   if (!it) return go('/');
@@ -269,28 +447,41 @@ function renderItem(id) {
   const st = statusOf(it.status);
   $('#pageTitle').textContent = `${c.icon} ${c.label}`;
   const rows = [
-    ['Casa', it.house], ['Posizione', it.room], ['Marca', it.brand], ['Modello', it.model], ['Codice / S.N.', it.code],
+    ['Stanza', it.room], ['Casa', data.houses.length > 1 ? it.house : ''], ['Marca', it.brand], ['Modello', it.model], ['Codice / S.N.', it.code],
     ['Stato', st ? `<span class="badge ${st.cls}">${esc(st.label)}</span>` : '', true],
     ['Data', fmtDate(it.date)], ['Scadenza', fmtDate(it.expiry)], ['Fornitore', it.supplier], ['Prezzo', it.price],
     ['Valutazione', it.rating ? `<span class="stars">${'★'.repeat(it.rating)}${'☆'.repeat(5 - it.rating)}</span>` : '', true],
     ['Link', it.link ? `<a href="${esc(it.link)}" target="_blank" rel="noopener">apri ↗</a>` : '', true],
     ['Tag', (it.tags || []).join(', ')]
   ].filter((r) => r[1]);
+  const groupsHtml = Object.entries(GROUPS).map(([g, def]) => {
+    const vals = it[g] || {};
+    const r = def.fields.filter(([k]) => vals[k]).map(([k, label]) => [label, vals[k]]);
+    return r.length ? `<div class="panel"><h2>${def.icon} ${esc(def.title)}</h2>${kvHtml(r)}</div>` : '';
+  }).join('');
   const specs = (it.specs || []).filter((s) => s.k || s.v);
   const log = (it.log || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const photos = it.photos || [];
   $('#app').innerHTML = `
     <div class="panel">
       <h2>${esc(it.title)}</h2>
-      <dl class="kv">${rows.map(([k, v, raw]) => `<dt>${esc(k)}</dt><dd>${raw ? v : esc(v)}</dd>`).join('')}</dl>
+      ${kvHtml(rows)}
       ${it.notes ? `<h3>Note</h3><div class="notes">${esc(it.notes)}</div>` : ''}
     </div>
-    ${specs.length ? `<div class="panel"><h2>Specifiche</h2><dl class="kv">${specs.map((s) => `<dt>${esc(s.k)}</dt><dd>${esc(s.v)}</dd>`).join('')}</dl></div>` : ''}
+    ${groupsHtml}
+    ${specs.length ? `<div class="panel"><h2>Specifiche</h2>${kvHtml(specs.map((s) => [s.k, s.v]))}</div>` : ''}
     <div class="panel">
-      <h2>Storico</h2>
-      ${log.length ? `<ul class="log">${log.map((l) => `<li><div class="d">${esc(fmtDate(l.date))}</div>${esc(l.text)}</li>`).join('')}</ul>` : '<div class="hint">Nessuna voce.</div>'}
+      <h2>📷 Foto</h2>
+      <div class="photos">${photos.map((p, i) => `<button class="thumb" data-ph="${i}" aria-label="Foto ${i + 1}"><img alt="" data-ph-img="${i}"></button>`).join('')}</div>
+      ${photos.length ? '' : '<div class="hint">Nessuna foto.</div>'}
+      <label class="btn small" style="display:inline-block;margin-top:8px">📷 Aggiungi foto<input type="file" id="fPhoto" accept="image/*" multiple hidden></label>
+    </div>
+    <div class="panel">
+      <h2>🛠 Interventi e storico</h2>
+      ${log.length ? `<ul class="log">${log.map((l) => `<li><div class="d">${esc(fmtDate(l.date))}</div>${esc(l.text)}</li>`).join('')}</ul>` : '<div class="hint">Nessun intervento registrato.</div>'}
       <form id="quickLog" class="actions" style="align-items:center">
         <input type="date" id="qlDate" value="${today()}" style="width:auto">
-        <input type="text" id="qlText" placeholder="Aggiungi voce allo storico…" style="flex:1;min-width:160px">
+        <input type="text" id="qlText" placeholder="Aggiungi intervento…" style="flex:1;min-width:160px">
         <button class="btn primary small" type="submit">Aggiungi</button>
       </form>
     </div>
@@ -300,11 +491,17 @@ function renderItem(id) {
       <button class="btn danger" id="bDel">🗑 Elimina</button>
       <button class="btn" id="bBack">← Indietro</button>
     </div>`;
+  photos.forEach((p, i) => {
+    photoSrc(p).then((s) => { const im = $(`[data-ph-img="${i}"]`); if (im && s) im.src = s; })
+      .catch(() => { const im = $(`[data-ph-img="${i}"]`); if (im) im.parentElement.classList.add('broken'); });
+  });
+  $('#app').querySelectorAll('[data-ph]').forEach((b) => b.onclick = () => openViewer(it, Number(b.dataset.ph)));
+  $('#fPhoto').onchange = (e) => addPhotos(it, [...e.target.files]);
   $('#bEdit').onclick = () => go(`/edit/${it.id}`);
-  $('#bBack').onclick = () => go('/');
+  $('#bBack').onclick = () => history.length > 1 ? history.back() : go('/');
   $('#bDup').onclick = () => {
     const copy = JSON.parse(JSON.stringify(it));
-    copy.id = uid(); copy.title += ' (copia)'; copy.log = []; copy.updated = new Date().toISOString();
+    copy.id = uid(); copy.title += ' (copia)'; copy.log = []; copy.photos = []; copy.updated = new Date().toISOString();
     data.items.push(copy); persist(); go(`/edit/${copy.id}`);
   };
   $('#bDel').onclick = () => {
@@ -330,27 +527,41 @@ function rowLog(l = { date: today(), text: '' }) {
 function renderEdit(id, presetCat) {
   const isNew = !id;
   const it = isNew
-    ? { id: uid(), cat: presetCat || (ui.cat !== 'tutto' && ui.cat !== 'aperti' ? ui.cat : 'elettrodomestici'), title: '', house: ui.house !== 'tutte' ? ui.house : data.houses[0], status: 'ok', specs: [], log: [], tags: [] }
+    ? {
+      id: uid(), cat: presetCat || (ui.cat !== 'tutto' && ui.cat !== 'aperti' ? ui.cat : 'illuminazione'), title: '',
+      house: ui.house !== 'tutte' ? ui.house : data.houses[0], room: ui.room !== 'tutte' ? ui.room : '',
+      status: 'ok', specs: [], log: [], tags: [], photos: []
+    }
     : data.items.find((i) => i.id === id);
   if (!it) return go('/');
   $('#pageTitle').textContent = isNew ? 'Nuova scheda' : 'Modifica';
   const opt = (list, sel) => list.map((o) => `<option value="${esc(o.id ?? o)}" ${(o.id ?? o) === sel ? 'selected' : ''}>${esc(o.icon ? o.icon + ' ' + o.label : o.label ?? o)}</option>`).join('');
+  const rooms = [...new Set(data.items.map((i) => i.room).filter(Boolean))].sort();
+  const groupForm = Object.entries(GROUPS).map(([g, def]) => {
+    const vals = it[g] || {};
+    const hasVals = Object.values(vals).some(Boolean);
+    return `<details class="grp" ${hasVals || def.openFor.includes(it.cat) ? 'open' : ''}>
+      <summary>${def.icon} ${esc(def.title)}</summary>
+      <div class="grid2">${def.fields.map(([k, label, ph]) => `<div class="field"><label>${esc(label)}</label><input data-g="${g}" data-gk="${k}" value="${esc(vals[k])}" placeholder="${esc(ph || '')}"></div>`).join('')}</div>
+    </details>`;
+  }).join('');
   $('#app').innerHTML = `
   <form id="f" class="panel">
-    <div class="field"><label>Titolo *</label><input name="title" required value="${esc(it.title)}" placeholder="es. Frigorifero cucina"></div>
+    <div class="field"><label>Titolo *</label><input name="title" required value="${esc(it.title)}" placeholder="es. Piantana"></div>
     <div class="row2">
+      <div class="field"><label>Stanza</label><input name="room" list="roomList" value="${esc(it.room)}" placeholder="es. Salone"><datalist id="roomList">${rooms.map((r) => `<option value="${esc(r)}">`).join('')}</datalist></div>
       <div class="field"><label>Categoria</label><select name="cat">${opt(CATS, it.cat)}</select></div>
-      <div class="field"><label>Stato</label><select name="status">${opt(STATUSES, it.status)}</select></div>
     </div>
     <div class="row2">
+      <div class="field"><label>Stato</label><select name="status">${opt(STATUSES, it.status)}</select></div>
       <div class="field"><label>Casa</label><select name="house">${opt(data.houses, it.house)}</select></div>
-      <div class="field"><label>Posizione / stanza</label><input name="room" value="${esc(it.room)}" placeholder="es. Cucina"></div>
     </div>
     <div class="row2">
       <div class="field"><label>Marca</label><input name="brand" value="${esc(it.brand)}"></div>
       <div class="field"><label>Modello</label><input name="model" value="${esc(it.model)}"></div>
     </div>
     <div class="field"><label>Codice / numero di serie</label><input name="code" value="${esc(it.code)}"></div>
+    ${groupForm}
     <div class="row2">
       <div class="field"><label>Data (acquisto/installazione)</label><input type="date" name="date" value="${esc(it.date)}"></div>
       <div class="field"><label>Scadenza / prossima verifica</label><input type="date" name="expiry" value="${esc(it.expiry)}"></div>
@@ -368,9 +579,10 @@ function renderEdit(id, presetCat) {
     <h3>Specifiche</h3>
     <div class="rows" id="specs">${(it.specs || []).map(rowSpec).join('')}</div>
     <button type="button" class="btn small" id="addSpec">＋ Specifica</button>
-    <h3>Storico</h3>
+    <h3>Interventi e storico</h3>
     <div class="rows" id="logs">${(it.log || []).map(rowLog).join('')}</div>
-    <button type="button" class="btn small" id="addLog">＋ Voce storico</button>
+    <button type="button" class="btn small" id="addLog">＋ Intervento</button>
+    <p class="hint">Le foto si aggiungono dalla scheda, dopo il salvataggio.</p>
     <div class="actions">
       <button class="btn primary" type="submit">💾 Salva</button>
       <button class="btn" type="button" id="bCancel">Annulla</button>
@@ -385,16 +597,23 @@ function renderEdit(id, presetCat) {
     e.preventDefault();
     const fd = new FormData(e.target);
     const get = (k) => (fd.get(k) || '').toString().trim();
+    const groups = {};
+    Object.keys(GROUPS).forEach((g) => {
+      const o = {};
+      $('#app').querySelectorAll(`[data-g="${g}"]`).forEach((inp) => { if (inp.value.trim()) o[inp.dataset.gk] = inp.value.trim(); });
+      groups[g] = Object.keys(o).length ? o : undefined;
+    });
     Object.assign(it, {
       title: get('title'), cat: get('cat'), status: get('status'), house: get('house'), room: get('room'),
       brand: get('brand'), model: get('model'), code: get('code'), date: get('date'), expiry: get('expiry'),
       supplier: get('supplier'), price: get('price'), rating: get('rating') ? Number(get('rating')) : null,
-      link: get('link'), notes: get('notes'),
+      link: get('link'), notes: get('notes'), ...groups,
       tags: get('tags').split(',').map((t) => t.trim()).filter(Boolean),
       specs: [...$('#specs').children].map((r) => ({ k: $('[data-k]', r).value.trim(), v: $('[data-v]', r).value.trim() })).filter((s) => s.k || s.v),
       log: [...$('#logs').children].map((r) => ({ date: $('[data-d]', r).value, text: $('[data-t]', r).value.trim() })).filter((l) => l.text),
       updated: new Date().toISOString()
     });
+    Object.keys(GROUPS).forEach((g) => { if (!it[g]) delete it[g]; });
     if (isNew) data.items.push(it);
     persist(); toast('Salvato'); go(`/item/${it.id}`);
   };
@@ -417,24 +636,16 @@ function renderSettings() {
   $('#pageTitle').textContent = '⚙️ Impostazioni';
   $('#app').innerHTML = `
   <div class="panel">
-    <h2>Case</h2>
-    <form id="fh">
-      <div class="field"><label>Nomi delle case, separati da virgola</label><input name="houses" value="${esc(data.houses.join(', '))}"></div>
-      <p class="hint">Rinominando una casa, le schede vengono aggiornate di conseguenza (per posizione nell'elenco).</p>
-      <button class="btn primary small" type="submit">Salva case</button>
-    </form>
-  </div>
-  <div class="panel">
     <h2>Sincronizzazione GitHub</h2>
-    <p class="hint">I dati vengono salvati come file JSON in un repository (consigliato <b>privato</b>, separato da quello dell'app). Serve un token "fine-grained" con permesso <b>Contents: Read and write</b> solo su quel repository. Il token resta solo su questo dispositivo.</p>
+    <p class="hint">Dati e foto vengono salvati in un repository <b>privato</b> (es. gestione-casa). Serve un token "fine-grained" con permesso <b>Contents: Read and write</b> solo su quel repository. Il token resta solo su questo dispositivo.</p>
     <form id="fg">
       <div class="row2">
-        <div class="field"><label>Utente/organizzazione</label><input name="owner" value="${esc(cfg.owner)}" placeholder="es. mariorossi" autocomplete="off"></div>
-        <div class="field"><label>Repository dati</label><input name="repo" value="${esc(cfg.repo)}" placeholder="es. casa-dati" autocomplete="off"></div>
+        <div class="field"><label>Utente GitHub (solo il nome)</label><input name="owner" value="${esc(cfg.owner)}" placeholder="es. mariorossi" autocomplete="off" autocapitalize="off"></div>
+        <div class="field"><label>Repository dati</label><input name="repo" value="${esc(cfg.repo)}" placeholder="es. gestione-casa" autocomplete="off" autocapitalize="off"></div>
       </div>
       <div class="row2">
-        <div class="field"><label>Percorso file</label><input name="path" value="${esc(cfg.path || 'data.json')}"></div>
-        <div class="field"><label>Branch</label><input name="branch" value="${esc(cfg.branch || 'main')}"></div>
+        <div class="field"><label>Percorso file</label><input name="path" value="${esc(cfg.path || 'data.json')}" autocapitalize="off"></div>
+        <div class="field"><label>Branch (main o master)</label><input name="branch" value="${esc(cfg.branch || 'main')}" autocapitalize="off"></div>
       </div>
       <div class="field"><label>Token</label><input name="token" type="password" value="${esc(cfg.token)}" placeholder="github_pat_…" autocomplete="off"></div>
       <div class="field"><label><input type="checkbox" name="autoSync" ${cfg.autoSync ? 'checked' : ''} style="width:auto"> Salva automaticamente su GitHub dopo ogni modifica</label></div>
@@ -447,13 +658,20 @@ function renderSettings() {
     </form>
   </div>
   <div class="panel">
+    <h2>Case</h2>
+    <form id="fh">
+      <div class="field"><label>Nomi delle case, separati da virgola</label><input name="houses" value="${esc(data.houses.join(', '))}"></div>
+      <p class="hint">Rinominando una casa, le schede vengono aggiornate di conseguenza (per posizione nell'elenco).</p>
+      <button class="btn primary small" type="submit">Salva case</button>
+    </form>
+  </div>
+  <div class="panel">
     <h2>Backup</h2>
     <div class="actions">
       <button class="btn small" id="bExport">💾 Esporta JSON</button>
       <label class="btn small" style="display:inline-block">📂 Importa JSON<input type="file" id="fImport" accept="application/json,.json" hidden></label>
-      <button class="btn small danger" id="bReset">↺ Ripristina dati iniziali</button>
     </div>
-    <p class="hint">Versione app ${APP_VERSION} · ${data.items.length} schede</p>
+    <p class="hint">Versione app ${APP_VERSION} · ${data.items.length} schede. Le foto su GitHub non sono incluse nel JSON (restano nel repository).</p>
   </div>
   <div class="actions"><button class="btn" id="bBack">← Indietro</button></div>`;
 
@@ -472,7 +690,8 @@ function renderSettings() {
   const saveCfg = (silent) => {
     const fd = new FormData($('#fg'));
     const next = {
-      owner: fd.get('owner').toString().trim(), repo: fd.get('repo').toString().trim(),
+      owner: fd.get('owner').toString().trim().replace(/^https?:\/\/github\.com\//, '').split('/')[0],
+      repo: fd.get('repo').toString().trim(),
       path: fd.get('path').toString().trim() || 'data.json', branch: fd.get('branch').toString().trim() || 'main',
       token: fd.get('token').toString().trim(), autoSync: fd.get('autoSync') === 'on'
     };
@@ -480,6 +699,7 @@ function renderSettings() {
     cfg = next;
     if (changed) meta.sha = null;
     safeSet(LS_CFG, cfg); safeSet(LS_META, meta); updateSyncBadge();
+    $('#fg [name=owner]').value = cfg.owner;
     const missing = [['owner', 'Utente'], ['repo', 'Repository'], ['token', 'Token']].filter(([k]) => !cfg[k]).map(([, l]) => l);
     if (missing.length) { toast('Manca: ' + missing.join(', ')); return false; }
     if (!silent) toast('Configurazione salvata');
@@ -487,7 +707,11 @@ function renderSettings() {
   };
   $('#fg').onsubmit = (e) => { e.preventDefault(); saveCfg(false); };
   $('#bPull').onclick = () => { if (saveCfg(true)) ghPull(); };
-  $('#bPush').onclick = () => { if (saveCfg(true)) ghPush(); };
+  $('#bPush').onclick = () => {
+    if (!saveCfg(true)) return;
+    if (!data.items.length && !confirm('Non ci sono schede: salvando sovrascrivi il file su GitHub con un elenco vuoto. Continuare?')) return;
+    ghPush();
+  };
   $('#bExport').onclick = () => {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const a = document.createElement('a');
@@ -501,14 +725,9 @@ function renderSettings() {
       const j = JSON.parse(await file.text());
       if (!Array.isArray(j.items)) throw new Error('Formato non valido');
       if (!confirm(`Importare ${j.items.length} schede? I dati attuali verranno sostituiti.`)) return;
-      data = j; if (!Array.isArray(data.houses) || !data.houses.length) data.houses = ['Casa'];
+      data = normalize(j);
       persist(); toast('Importazione completata'); go('/');
     } catch (err) { toast('Errore: ' + err.message); }
-  };
-  $('#bReset').onclick = async () => {
-    if (!confirm('Sostituire tutti i dati con quelli iniziali?')) return;
-    const r = await fetch('data/seed.json', { cache: 'no-store' });
-    data = await r.json(); persist(); toast('Dati iniziali ripristinati'); go('/');
   };
   $('#bBack').onclick = () => go('/');
 }
@@ -516,10 +735,11 @@ function renderSettings() {
 /* ---------- Avvio ---------- */
 async function init() {
   await loadData();
-  $('#btnHome').onclick = () => { ui.cat = 'tutto'; ui.q = ''; go('/'); route(); };
+  $('#btnHome').onclick = () => { ui.cat = 'tutto'; ui.q = ''; ui.room = 'tutte'; go('/'); route(); };
   $('#btnSettings').onclick = () => go('/settings');
   $('#btnAdd').onclick = () => go('/new');
   window.addEventListener('hashchange', route);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeViewer(); });
   updateSyncBadge();
   route();
   if (ghConfigured() && !meta.dirty) ghPull(true);

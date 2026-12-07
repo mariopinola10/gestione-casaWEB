@@ -147,3 +147,22 @@ form textarea { min-height: 90px; resize: vertical; }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
 .hint { font-size: 13px; color: var(--muted); }
+
+/* v1.1 – stanze, gruppi, foto */
+.card .room { font-size: 12px; color: var(--accent); font-weight: 600; text-transform: uppercase; letter-spacing: .03em; }
+.group { margin: 14px 2px 2px; font-size: 13px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.group:first-child { margin-top: 4px; }
+.chips.rooms .chip.active { background: var(--text); border-color: var(--text); color: var(--bg); }
+details.grp { border: 1px solid var(--line); border-radius: 12px; padding: 8px 12px; margin-bottom: 12px; }
+details.grp summary { cursor: pointer; font-weight: 600; padding: 4px 0; }
+details.grp[open] summary { margin-bottom: 8px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+@media (max-width: 420px) { .grid2 { grid-template-columns: 1fr; } }
+.photos { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; }
+.thumb { padding: 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; aspect-ratio: 1; background: var(--bg); cursor: pointer; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb.broken::after { content: '⚠️'; display: grid; place-items: center; height: 100%; }
+.viewer { position: fixed; inset: 0; z-index: 50; background: rgba(0,0,0,.92); display: flex; flex-direction: column; }
+.viewer img { flex: 1; min-height: 0; object-fit: contain; width: 100%; }
+.viewer .vbar { display: flex; gap: 8px; align-items: center; padding: 10px; padding-bottom: max(10px, env(safe-area-inset-bottom)); }
+.viewer .vcap { flex: 1; color: #ddd; font-size: 13px; }

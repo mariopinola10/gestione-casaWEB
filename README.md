@@ -47,6 +47,10 @@ Se modifichi da due dispositivi senza sincronizzare, l'app rifiuta il salvataggi
 
 ## Uso
 
+- Le schede sono raggruppate per **stanza**, con un filtro per stanza sotto le categorie.
+- Le sezioni **Lampada** (attacco, potenza, Kelvin, sostituzione LED…) e **Comando e join** (join CIP/XML/AP2, entità HA, script bridge) compaiono quando sono compilate.
+- **Foto**: dalla scheda usa *📷 Aggiungi foto*. Le foto vengono ridimensionate e salvate nel repository dati, nella cartella `photos/<id-scheda>/`.
+
 - **＋** crea una nuova scheda (la categoria è quella selezionata).
 - Ogni scheda ha campi standard, **specifiche** libere (chiave/valore, utili per targhette e schemi dei morsetti) e uno **storico** degli interventi.
 - **Da fare** mostra le schede con stato Da fare, In corso, Da comprare, Da rendere o Guasto.
