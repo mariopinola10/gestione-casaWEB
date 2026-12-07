@@ -327,7 +327,7 @@ const EDIT_FIELDS = [
   [/\bindirizz/, 'contact.indirizzo', 'Indirizzo'], [/\brevision|manutenz|prossim/, 'maint.prossima', 'Prossima revisione'],
   [/\bapparecchi/, 'fixture.apparecchio', 'Apparecchio'], [/\bdata\b|install|acquist/, 'date', 'Data']
 ];
-const STATUS_WORDS = [[/\bok\b|risolt|fatto|a posto|funzion/, 'ok'], [/da fare/, 'da-fare'], [/in prova/, 'in-prova'], [/in corso/, 'in-corso'],
+const STATUS_WORDS = [[/\bok\b|risolt|\bfatto\b|a posto|funzion|sistemat|riparat/, 'ok'], [/da fare/, 'da-fare'], [/in prova/, 'in-prova'], [/in corso/, 'in-corso'],
   [/da verificar|da controllar/, 'da-verificare'], [/da comprar|da acquistar/, 'da-comprare'], [/da render/, 'da-rendere'], [/guast|rott/, 'guasto'], [/dismess/, 'dismesso']];
 function isDatePath(p) {
   const [g, k] = p.split('.');
@@ -350,8 +350,22 @@ function bestMatches(phrase, n = 3) {
   return res;
 }
 function findTarget(phrase, t) {
-  const deictic = /\b(quest[aoie]|quell[aoie]|su[aoie])\b/.test(norm(phrase || '')) || !tokensOf(phrase || '').length;
-  if (deictic && ui.lastItems && ui.lastItems.length) return { it: ui.lastItems[0], alt: ui.lastItems.slice(1, 3) };
+  ui.lastTargetPhrase = phrase;
+  const lk = keyOf(phrase || '');
+  const learned = lk && data.learn && data.learn.targets && data.learn.targets[lk];
+  const lit = learned && data.items.find((i) => i.id === learned);
+  if (lit) return { it: lit, alt: [] };
+  const deictic = /\b(quest[aoie]|quell[aoie]|su[aoie]|lui|lei)\b/.test(norm(phrase || '')) || !tokensOf(phrase || '').length;
+  if (deictic && ui.lastItems && ui.lastItems.length) {
+    // "quello in cucina": tra le schede di prima scelgo quella della stanza o delle parole citate
+    let pool = ui.lastItems.filter((i) => data.items.includes(i));
+    const room = findRoom(phrase || '');
+    if (room) { const r = pool.filter((i) => i.room === room || norm(i.title).includes(norm(room))); if (r.length) pool = r; }
+    const rest = (phrase || '').replace(/\b(quest[aoie]|quell[aoie]|su[aoie]|lui|lei)\b/gi, ' ');
+    if (pool.length > 1 && tokensOf(rest).length) { const sr = search(rest, 3, pool); if (sr.length) pool = [...sr, ...pool.filter((x) => !sr.includes(x))]; }
+    if (pool.length) return { it: pool[0], alt: pool.slice(1, 3) };
+  }
+  if (deictic && !tokensOf(phrase || '').length) return null;
   const res = bestMatches(phrase || t, 3);
   if (!res.length) return null;
   // auto e ristoranti: le alternative restano nella stessa categoria
@@ -360,7 +374,12 @@ function findTarget(phrase, t) {
 }
 const where = (it) => `«${it.title}»${it.room ? ' (' + it.room + ')' : ''}`;
 function guidedReply(text) {
+  const pend = pendingReply(text); if (pend) return pend;
+  const teach = teachReply(text); if (teach) return teach;
   const t = norm(text).replace(/[?!]+$/, '').trim();
+  // frasi come "lo stato del rilevatore cucina è funzionante" o "la piantana non funziona"
+  if (!/^(cambia|modifica|imposta|aggiorna|metti|sposta|correggi|setta|segna|elimina|cancella|rimuovi|togli|aggiungi|registra|inserisci|crea|ricordami|promemoria|avvisami)\b/.test(t)
+    && !/\b(un altr[oa]|un'altra|uguale)\b/.test(t)) { const fx = flexEdit(text); if (fx) return fx; }
   // ELIMINA
   if (/^(elimina|cancella|rimuovi|togli)\b|\b(puoi|vorrei|voglio|devi)\s+(eliminar|cancellar|rimuover)/.test(t)) {
     const phrase = t.replace(/^.*?\b(elimina|cancella|rimuovi|togli|eliminare|cancellare|rimuovere)(l[oaie])?\b/, '').replace(/\b(la scheda|scheda|dal db|dal registro|dal database)\b/g, ' ');
@@ -409,25 +428,212 @@ function guidedReply(text) {
       const f = EDIT_FIELDS.find(([re]) => re.test(norm(m[1])));
       if (f) { path = f[1]; label = f[2]; phrase = m[2]; value = m[3].trim(); }
     }
-    if (!path) return { text: 'Non ho capito cosa modificare. Esempi:\n• cambia la stanza della vetrina in Salone\n• imposta il fornitore del rilevatore cucina a Coppola Vincenzo srl\n• segna la piantana dello studio come ok\n• sposta le luci di Natale in Salone' };
+    if (!path) return flexEdit(text) || { text: 'Non ho capito cosa modificare. Prova così:\n• lo stato del rilevatore cucina è funzionante\n• cambia la stanza della vetrina in Salone\n• imposta il fornitore del rilevatore cucina a Coppola Vincenzo srl\n• sposta le luci di Natale in Salone\nSe mi dici solo il campo (es. "modifica stato"), ti chiedo io il resto.' };
     const tg = findTarget(phrase, t);
-    if (!tg) return { text: `Non ho trovato la scheda "${phrase}".` };
-    // stesso nome di campo, posto diverso a seconda della categoria
-    if (tg.it.cat === 'auto' && path === 'maint.prossima') { path = 'carDue.revisione'; label = 'Prossima revisione'; }
-    if (tg.it.cat === 'ristoranti') {
-      const RM = { 'contact.indirizzo': ['rist.indirizzo', 'Indirizzo'], 'contact.telefono': ['rist.telefono', 'Telefono'], price: ['rist.prezzoMedio', 'Prezzo medio'] };
-      if (RM[path]) [path, label] = RM[path];
+    if (!tg) return flexEdit(text) || { text: `Non ho trovato la scheda "${phrase}".` };
+    return buildEdit(path, label, value, tg);
+  }
+  return null;
+}
+
+// Costruisce la proposta di modifica (con conferma) una volta noti campo, valore e scheda
+function buildEdit(path, label, value, tg, note = '') {
+  // stesso nome di campo, posto diverso a seconda della categoria
+  if (tg.it.cat === 'auto' && path === 'maint.prossima') { path = 'carDue.revisione'; label = 'Prossima revisione'; }
+  if (tg.it.cat === 'ristoranti') {
+    const RM = { 'contact.indirizzo': ['rist.indirizzo', 'Indirizzo'], 'contact.telefono': ['rist.telefono', 'Telefono'], price: ['rist.prezzoMedio', 'Prezzo medio'] };
+    if (RM[path]) [path, label] = RM[path];
+  }
+  value = String(value).trim().replace(/[.!]+$/, '');
+  if (path === 'rating') { const n = parseInt(value, 10); if (!(n >= 1 && n <= 5)) return { text: 'La valutazione va da 1 a 5 stelle.' }; value = n; }
+  if (path === 'car.km') value = value.replace(/[^\d]/g, '');
+  if (path === 'status' && !statusOf(value)) {
+    const sb = statusFrom(value);
+    if (!sb) return askStatus(tg.it, value);
+    value = sb.id;
+  }
+  if (isDatePath(path)) { const dt = parseDate(value); if (!dt) return { text: 'Non ho capito la data: usa per esempio 15/01/2027.' }; value = dt; }
+  if (path === 'cat') { const c = CATS.find((x) => norm(x.label).includes(norm(value)) || x.id === norm(value)); if (!c) return { text: 'Categoria non riconosciuta.' }; value = c.id; }
+  if (path === 'room') value = knownRooms().find((r) => norm(r) === norm(value)) || value.replace(/^\w/, (c) => c.toUpperCase());
+  const old = pathGet(tg.it, path);
+  const show = (v) => path === 'status' ? (statusOf(v) || {}).label || v : isDatePath(path) ? fmtDate(v) : path === 'cat' ? catOf(v).label : v;
+  if (old != null && old !== '' && norm(String(old)) === norm(String(value))) return { text: `Nella scheda ${where(tg.it)} ${label} è già "${show(value)}": non c'è niente da cambiare.`, items: [tg.it] };
+  return { text: `${note}Ho capito: nella scheda ${where(tg.it)} imposto ${label} = "${show(value)}"${old ? ` (adesso è "${show(old)}")` : ''}.\nCosa succederà: modifico solo questo campo.`,
+    action: { tipo: 'modifica', id: tg.it.id, campi: toCampi(path, value) }, alt: tg.alt };
+}
+
+/* ---------- Comprensione libera delle modifiche ---------- */
+const Q_START = /^(che|cosa|quale|quali|qual|come|dove|quando|perche|quanto|quanti|quante|chi|c'e|ci sono|mostra|dimmi|elenca|cerca)\b/;
+const CMD_START = /^(cambia|modifica|imposta|aggiorna|metti|sposta|correggi|setta|segna|scrivi|elimina|cancella|rimuovi|togli|aggiungi|registra|inserisci|crea|salva|ricordami|promemoria|avvisami|duplica|copia|impara|dimentica|quando dico)\b/;
+// Trova lo stato citato più a destra nella frase ("da verificare a funzionante" → ok)
+function statusFrom(s) {
+  const x = ' ' + norm(s).replace(/non funzion\w*|non va\b|si e rott\w*|e rott\w*/g, ' guasto ') + ' ';
+  let best = null;
+  STATUS_WORDS.forEach(([re, id]) => {
+    const g = new RegExp(re.source, 'g'); let mm;
+    while ((mm = g.exec(x))) { if (!best || mm.index > best.i) best = { i: mm.index, id }; if (!mm[0].length) g.lastIndex++; }
+  });
+  STATUSES.forEach((st) => { const i = x.lastIndexOf(' ' + norm(st.label) + ' '); if (i >= 0 && (!best || i > best.i)) best = { i, id: st.id }; });
+  return best;
+}
+// il campo ha senso per questa scheda? (targa solo sulle auto, potenza su luci e ricambi…)
+function fits(it, path) {
+  const g = path.split('.')[0];
+  if (!path.includes('.') || !GROUPS[g]) return true;
+  return !GROUPS[g].showFor || GROUPS[g].showFor.includes(it.cat) || Object.values(it[g] || {}).some(Boolean);
+}
+function askStatus(it, word) {
+  ui.pending = { kind: 'value', path: 'status', label: 'Stato', id: it.id, word: word ? word.trim().toLowerCase() : '' };
+  return { text: word ? `Non conosco lo stato "${word}" per ${where(it)}. Quale intendi? Me lo ricordo per la prossima volta.` : `Che stato metto su ${where(it)}?`,
+    choices: STATUSES.map((x) => x.label), items: [it] };
+}
+const FIELD_STRIP = /\b(cambia|modifica|imposta|aggiorna|metti|correggi|setta|segna|scrivi|lo|il|la|le|gli|i|l|di|del|dello|della|dell|dei|delle|al|alla|allo|su|sul|sulla|per|ora|adesso|e|ed|diventat[oa]|tornat[oa]|risulta|come|da|a|in|con|valore|campo|che|mettilo|mettila|portalo|portala)\b/g;
+function flexEdit(text) {
+  const t = norm(text).replace(/[?!.]+$/, '').trim();
+  if (/\?\s*$/.test(text) || Q_START.test(t)) return null;
+  const verb = /^(cambia|modifica|imposta|aggiorna|metti|correggi|setta|segna|scrivi)\b/.test(t);
+  const hasStato = /\bstat[oi]\b/.test(t);
+  const statement = /\b(e|ora e|adesso e|e diventat[oa]|e tornat[oa]|risulta)\s+(ok|guast|rott|funzionant|a posto|risolt|dismess|in prova|in corso|da (fare|verificare|controllare|comprare|rendere))|\b(funziona|non funziona|non va piu|si e rott)/.test(t);
+  if (!verb && !hasStato && !statement) return null;
+  // 1) campo
+  let path, label, fieldRe;
+  if (hasStato || !verb) { path = 'status'; label = 'Stato'; fieldRe = /\bstat[oi]\b/g; }
+  else {
+    let best = null;
+    EDIT_FIELDS.forEach(([re, p, l]) => { const mm = re.exec(t.replace(/^\S+\s+/, ' ')); if (mm && (!best || mm.index < best.i)) best = { i: mm.index, p, l, re }; });
+    if (!best) return null;
+    path = best.p; label = best.l; fieldRe = new RegExp(best.re.source + '\\w*', 'g');
+  }
+  // 2) valore e 3) scheda
+  let value = '', phrase = t;
+  if (path === 'status') {
+    const sb = statusFrom(t);
+    let unknown = '';
+    if (sb) value = sb.id;
+    else { const uw = t.match(/\b(?:e|a|come|in|diventat[oa])\s+([a-z']+(?:\s+[a-z']+)?)$/); if (uw && !/^(cucina|salone|studio|camera|bagno)/.test(uw[1])) unknown = uw[1]; }
+    flexEdit.unknown = unknown;
+    phrase = (unknown ? t.slice(0, t.lastIndexOf(unknown)) : t).replace(/non funzion\w*|non va\b|si e rott\w*|e rott\w*/g, ' ');
+    STATUS_WORDS.forEach(([re]) => { phrase = phrase.replace(new RegExp(`[a-z]*(?:${re.source})[a-z]*`, 'g'), ' '); });
+    STATUSES.forEach((st) => { phrase = phrase.replace(new RegExp(`\\b${norm(st.label)}\\b`, 'g'), ' '); });
+    phrase = phrase.replace(/\bfunziona\w*|\bva\b|\bpiu\b/g, ' ');
+  } else {
+    const body = t.replace(/^\S+\s+/, '').replace(fieldRe, ' ');
+    const mDa = body.match(/^(.*?)\s+da\s+.+?\s+a\s+(.+)$/);
+    const parts = mDa ? [[mDa[1], mDa[2]]] : [...body.matchAll(/\s(?:a|in|con|come|=|:|e)\s/g)].map((mm) => [body.slice(0, mm.index), body.slice(mm.index + mm[0].length)]);
+    const raw = text.trim();
+    for (const [left, right] of parts) {
+      const lp = left.replace(FIELD_STRIP, ' ').trim();
+      if (findTarget(lp, t) || !lp) {
+        phrase = lp;
+        // il valore lo prendo dal testo originale (maiuscole, simboli) quando possibile
+        const idx = norm(raw).lastIndexOf(right.trim());
+        value = idx >= 0 ? raw.slice(idx, idx + right.trim().length) : right.trim();
+        break;
+      }
     }
-    if (path === 'rating') { const n = parseInt(value, 10); if (!(n >= 1 && n <= 5)) return { text: 'La valutazione va da 1 a 5 stelle.' }; value = n; }
-    if (path === 'car.km') value = value.replace(/[^\d]/g, '');
-    if (path === 'status') { const sw = STATUS_WORDS.find(([re]) => re.test(norm(value))); if (!sw) return { text: 'Stati possibili: ok, da fare, in prova, in corso, da verificare, da comprare, da rendere, guasto, dismesso.' }; value = sw[1]; }
-    if (isDatePath(path)) { const dt = parseDate(value); if (!dt) return { text: 'Non ho capito la data: usa per esempio 15/01/2027.' }; value = dt; }
-    if (path === 'cat') { const c = CATS.find((x) => norm(x.label).includes(norm(value)) || x.id === norm(value)); if (!c) return { text: 'Categoria non riconosciuta.' }; value = c.id; }
-    const old = pathGet(tg.it, path);
-    if (old && norm(String(old)) === norm(String(value))) return { text: `Nella scheda ${where(tg.it)} ${label} è già "${value}": non c'è niente da cambiare.`, items: [tg.it] };
-    const show = (v) => path === 'status' ? (statusOf(v) || {}).label || v : isDatePath(path) ? fmtDate(v) : path === 'cat' ? catOf(v).label : v;
-    return { text: `Ho capito: nella scheda ${where(tg.it)} imposto ${label} = "${show(value)}"${old ? ` (adesso è "${show(old)}")` : ''}.\nCosa succederà: modifico solo questo campo.`,
-      action: { tipo: 'modifica', id: tg.it.id, campi: toCampi(path, value) }, alt: tg.alt };
+    if (!value) phrase = body;
+  }
+  phrase = phrase.replace(fieldRe, ' ').replace(FIELD_STRIP, ' ').replace(/\s+/g, ' ').trim();
+  let tg = findTarget(phrase, t);
+  if (tg && !fits(tg.it, path)) {
+    // il campo non c'entra con quella scheda (es. targa su un rilevatore): cerco tra le schede giuste
+    const cand = data.items.filter((i) => fits(i, path) && (GROUPS[path.split('.')[0]] || {}).showFor);
+    const sr = tokensOf(phrase).length ? search(phrase, 3, cand) : [];
+    tg = sr.length ? { it: sr[0], alt: sr.slice(1) } : cand.length === 1 ? { it: cand[0], alt: [] } : null;
+  }
+  if (!tg) {
+    ui.pending = { kind: 'target', path, label, value };
+    return { text: `Ho capito che vuoi cambiare ${label.toLowerCase()}${value ? ` in "${path === 'status' ? (statusOf(value) || {}).label : value}"` : ''}, ma non so su quale scheda. Dimmi il nome (es. "rilevatore cucina").` };
+  }
+  if (!value) {
+    if (path === 'status') return askStatus(tg.it, flexEdit.unknown);
+    ui.pending = { kind: 'value', path, label, id: tg.it.id };
+    return { text: `Che valore metto in ${label} per ${where(tg.it)}?${pathGet(tg.it, path) ? ` Adesso è "${pathGet(tg.it, path)}".` : ''}`, items: [tg.it] };
+  }
+  return buildEdit(path, label, value, tg);
+}
+
+/* ---------- Domande di completamento e apprendimento ---------- */
+function learnStore() {
+  data.learn = data.learn || {};
+  data.learn.words = data.learn.words || {};
+  data.learn.targets = data.learn.targets || {};
+  return data.learn;
+}
+const reEsc = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const keyOf = (s) => norm(s).replace(/[^a-z0-9' ]/g, ' ').replace(/\b(il|lo|la|i|gli|le|l'|un|una|uno|di|del|della|dello|dell'|in|nel|nella|quello|quella)\b/g, ' ').replace(/\s+/g, ' ').trim();
+// Sostituisce le parole insegnate ("funzionante" → "OK") prima di interpretare la frase
+function applyLearned(text) {
+  const w = (data.learn && data.learn.words) || {};
+  let out = text;
+  Object.keys(w).sort((a, b) => b.length - a.length).forEach((k) => {
+    out = out.replace(new RegExp(`(^|[^\\p{L}\\d])${reEsc(k)}(?=$|[^\\p{L}\\d])`, 'giu'), (m0, pre) => pre + w[k]);
+  });
+  return out;
+}
+function pendingReply(text) {
+  const p = ui.pending;
+  ui.pending = null;
+  if (!p) return null;
+  const t = norm(text).replace(/[?!.]+$/, '').trim();
+  if (CMD_START.test(t) || Q_START.test(t) || /\?\s*$/.test(text) || t.split(/\s+/).length > 10) return null;
+  if (p.kind === 'value') {
+    const it = data.items.find((i) => i.id === p.id);
+    if (!it) return null;
+    let note = '';
+    if (p.path === 'status') {
+      const sb = statusFrom(text);
+      if (!sb) return askStatus(it, text);
+      if (p.word) { learnStore().words[p.word] = statusOf(sb.id).label; persist(); note = `Imparato: "${p.word}" = ${statusOf(sb.id).label}.\n`; }
+      return buildEdit('status', 'Stato', sb.id, { it, alt: [] }, note);
+    }
+    // "no, sulla vetrina": la risposta è un'altra scheda, non il valore
+    const nm = norm(text).replace(/^(no,?\s*)?(sulla|sul|sullo|su|la|il|lo|l')\s*/, '').trim();
+    const other = nm.length > 3 && data.items.find((i) => i.id !== it.id && fits(i, p.path) && (norm(i.title) === nm || norm(i.title).startsWith(nm + ' ')));
+    if (other && !/\d/.test(nm)) {
+      ui.pending = { kind: 'value', path: p.path, label: p.label, id: other.id };
+      return { text: `Ok, su ${where(other)}. Che valore metto in ${p.label}?${pathGet(other, p.path) ? ` Adesso è "${pathGet(other, p.path)}".` : ''}`, items: [other] };
+    }
+    return buildEdit(p.path, p.label, text, { it, alt: [] });
+  }
+  if (p.kind === 'target') {
+    let tg = findTarget(text, t);
+    if (tg && !fits(tg.it, p.path)) { const sr = search(text, 3, data.items.filter((i) => fits(i, p.path))); tg = sr.length ? { it: sr[0], alt: sr.slice(1) } : null; }
+    if (!tg) { ui.pending = p; return { text: `Non trovo "${text}". Prova con un'altra parola del nome.` }; }
+    if (!p.value) {
+      if (p.path === 'status') return askStatus(tg.it);
+      ui.pending = { kind: 'value', path: p.path, label: p.label, id: tg.it.id };
+      return { text: `Che valore metto in ${p.label} per ${where(tg.it)}?`, items: [tg.it] };
+    }
+    return buildEdit(p.path, p.label, p.value, tg);
+  }
+  return null;
+}
+// "quando dico X intendo Y" · "X significa Y" · "dimentica X" · "cosa hai imparato"
+function teachReply(text) {
+  const raw = text.trim().replace(/[.!]+$/, '');
+  const t = norm(raw);
+  if (/^(cosa|che cosa) hai imparato|^cosa sai di me|^mostra (le )?parole/.test(t)) {
+    const L = learnStore();
+    const rows = [...Object.entries(L.words).map(([k, v]) => `• "${k}" → ${v}`),
+      ...Object.entries(L.targets).map(([k, id]) => { const it = data.items.find((i) => i.id === id); return it ? `• "${k}" → scheda ${it.title}` : ''; })].filter(Boolean);
+    return { text: rows.length ? `Ecco cosa ho imparato:\n${rows.join('\n')}\nPer togliere qualcosa: "dimenticaPAROLA" oppure da ⚙️ Impostazioni.`.replace('dimenticaPAROLA', 'dimentica <parola>') : 'Non ho ancora imparato niente. Insegnami così: "quando dico funzionante intendo OK".' };
+  }
+  let m;
+  if ((m = raw.match(/^dimentica\s+["«“']?(.+?)["»”']?$/i))) {
+    const k = m[1].toLowerCase().trim(), L = learnStore();
+    const kk = keyOf(k);
+    if (!(k in L.words) && !(kk in L.targets)) return { text: `Non avevo imparato "${m[1]}".` };
+    return { text: `Ho capito: dimentico "${m[1]}".\nCosa succederà: tolgo la regola che ho imparato.`, action: { tipo: 'dimentica', parola: k } };
+  }
+  if ((Q_START.test(t) && !/^quando (dico|scrivo)\b/.test(t)) || /\?$/.test(raw)) return null;
+  if ((m = raw.match(/^(?:impara(?:\s+che)?:?\s+|ricorda(?:ti)? che\s+|quando (?:dico|scrivo)\s+)?["«“']?(.+?)["»”']?\s+(?:vuol dire|significa|intendo|equivale a|sta per|=)\s+["«“']?(.+?)["»”']?$/i))
+    && (/^(impara|ricorda|quando)/i.test(raw) || m[1].split(/\s+/).length <= 4)) {
+    const k = m[1].toLowerCase().trim();
+    let v = m[2].trim();
+    const st = statusFrom(v);
+    if (st && norm(v).split(/\s+/).length <= 3) v = statusOf(st.id).label;
+    return { text: `Ho capito: quando scrivi "${k}" intendi "${v}".\nCosa succederà: lo ricordo su tutti i dispositivi (è salvato con i dati su GitHub).`, action: { tipo: 'impara', parola: k, valore: v } };
   }
   return null;
 }
@@ -599,6 +805,11 @@ function sanitize(obj) {
 }
 function applyAction(a) {
   const now = new Date().toISOString();
+  if (a.tipo === 'impara') { learnStore().words[a.parola] = a.valore; persist(); return { learned: true, text: `✔ Imparato: "${a.parola}" = ${a.valore}.` }; }
+  if (a.tipo === 'dimentica') {
+    const L = learnStore(); delete L.words[a.parola]; delete L.targets[keyOf(a.parola)]; persist();
+    return { learned: true, text: `✔ Dimenticato "${a.parola}".` };
+  }
   if (a.tipo === 'nuova') {
     const s = sanitize(a.scheda || {});
     const it = { id: uid(), cat: 'note', title: 'Nuova scheda', house: ui.house !== 'tutte' ? ui.house : data.houses[0], status: 'ok', specs: [], log: [], tags: [], photos: [], ...s, updated: now };
@@ -636,6 +847,8 @@ function applyAction(a) {
   it.updated = now; persist(); return it;
 }
 function actionPreview(a) {
+  if (a.tipo === 'impara') return `<b>🧠 Nuova regola</b>${kvHtml([['Quando scrivi', a.parola], ['Intendi', a.valore]])}`;
+  if (a.tipo === 'dimentica') return `<b>🧠 Tolgo la regola</b>${kvHtml([['Parola', a.parola]])}`;
   if (a.tipo === 'nuova') {
     const s = sanitize(a.scheda || {});
     const rows = [['Titolo', s.title], ['Categoria', s.cat && catOf(s.cat).label], ['Stanza', s.room], ['Marca/modello', [s.brand, s.model].filter(Boolean).join(' ')],
@@ -672,6 +885,7 @@ function msgHtml(m, i) {
       ${(m.alt || []).length ? `<div class="hint" style="margin-top:6px">Oppure su: ${m.alt.map((a) => `<button class="chip" data-alt="${i}" data-altid="${esc(a.id)}">${esc(a.title)}${a.room ? ' · ' + esc(a.room) : ''}</button>`).join(' ')}</div>` : ''}
     </div>`;
   }
+  if ((m.choices || []).length && !m.done && i === ui.chat.length - 1) h += `<div class="chips">${m.choices.map((c) => `<button class="chip" data-ex="${esc(c)}">${esc(c)}</button>`).join('')}</div>`;
   if (m.done) h += `<div class="hint">${esc(m.done)}</div>`;
   return h + '</div>';
 }
@@ -709,6 +923,7 @@ function renderAssistant() {
   $('#app').querySelectorAll('[data-open]').forEach((b) => b.onclick = () => go(`/item/${b.dataset.open}`));
   $('#app').querySelectorAll('[data-apply]').forEach((b) => b.onclick = () => {
     const m = ui.chat[b.dataset.apply]; const it = applyAction(m.action);
+    if (it && it.learned) { m.done = it.text; renderAssistant(); return; }
     if (it) {
       m.done = it.deleted ? `✔ Scheda "${it.title}" eliminata.` : ['nuova', 'duplica'].includes(m.action.tipo) ? `✔ Scheda "${it.title}" creata.` : `✔ Salvato su "${it.title}".`;
       m.items = it.deleted ? [] : [it]; m.query = ''; if (!it.deleted) ui.lastItems = [it];
@@ -721,7 +936,18 @@ function renderAssistant() {
   $('#app').querySelectorAll('[data-cancel]').forEach((b) => b.onclick = () => { ui.chat[b.dataset.cancel].done = 'Annullato.'; renderAssistant(); });
   $('#app').querySelectorAll('[data-alt]').forEach((b) => b.onclick = () => {
     const m = ui.chat[b.dataset.alt]; const alt = data.items.find((i) => i.id === b.dataset.altid);
-    m.action.id = alt.id; m.text = `Registro l'intervento su "${alt.title}"${alt.room ? ' (' + alt.room + ')' : ''}?`; m.alt = []; renderAssistant();
+    m.action.id = alt.id; m.alt = [];
+    const what = { modifica: 'Applico la modifica', elimina: 'Elimino', duplica: 'Copio', intervento: alt.cat === 'ristoranti' ? 'Registro la visita' : 'Registro l\'intervento' }[m.action.tipo] || 'Uso';
+    m.text = `${what} su ${where(alt)}?`;
+    // la prossima volta la stessa parola indicherà questa scheda
+    // se scegli due volte la stessa scheda per la stessa parola, la imparo
+    const k = keyOf(m.phrase || '');
+    if (k && k.length > 2 && !/\b(quest|quell)/.test(k)) {
+      ui.votes = ui.votes || {};
+      if (ui.votes[k] === alt.id) { learnStore().targets[k] = alt.id; persist(); m.text += `\n🧠 Imparato: "${k}" = ${alt.title}.`; }
+      else { ui.votes[k] = alt.id; m.text += `\n(Se la scegli ancora per "${k}", me lo ricordo.)`; }
+    }
+    renderAssistant();
   });
   const inp = $('#chatIn'); if (inp && !ai.busy) inp.focus({ preventScroll: true });
 }
@@ -729,8 +955,16 @@ async function sendChat(text) {
   ui.chat = ui.chat || [];
   const remember = () => { const last = ui.chat[ui.chat.length - 1]; if (last && last.items && last.items.length) ui.lastItems = last.items; };
   ui.chat.push({ role: 'user', text });
+  const said = text;
+  text = applyLearned(text);
+  ui.lastTargetPhrase = '';
   const guided = guidedReply(text);
-  if (!ai.engine || guided) { ui.chat.push({ role: 'bot', ...(guided || localReply(text)) }); remember(); renderAssistant(); return; }
+  if (!ai.engine || guided) {
+    const reply = { role: 'bot', ...(guided || localReply(text)) };
+    if (reply.action && ui.lastTargetPhrase) reply.phrase = ui.lastTargetPhrase;
+    if (said !== text && !reply.text.startsWith('Ho capito: quando')) reply.text = `(ho letto: "${text}")\n` + reply.text;
+    ui.chat.push(reply); remember(); renderAssistant(); return;
+  }
   ai.busy = true;
   const m = { role: 'bot', text: '…' };
   ui.chat.push(m); renderAssistant();

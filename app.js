@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.8.0';
+const APP_VERSION = '1.8.1';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -1149,6 +1149,16 @@ function renderSettings() {
     <p class="hint">Le <b>email</b> arrivano da GitHub: nel repository dati c'è un'automazione giornaliera che apre una "issue" con i promemoria, e GitHub te la invia per email. Vedi il README.</p>
   </div>
   <div class="panel">
+    <h2>🧠 Cosa ha imparato l'assistente</h2>
+    ${(() => {
+      const L = data.learn || {};
+      const rows = [...Object.entries(L.words || {}).map(([k, v]) => ['w', k, v]),
+        ...Object.entries(L.targets || {}).map(([k, id]) => ['t', k, (data.items.find((i) => i.id === id) || {}).title]).filter((r) => r[2])];
+      return rows.length ? `<ul class="files">${rows.map(([ty, k, v]) => `<li>"${esc(k)}" → ${ty === 't' ? 'scheda ' : ''}<b>${esc(v)}</b> <button class="btn small danger" data-forget="${ty}" data-k="${esc(k)}" aria-label="Dimentica">✕</button></li>`).join('')}</ul>`
+        : '<p class="hint">Niente per ora. Nell\'assistente scrivi per esempio: "quando dico funzionante intendo OK". Impara anche da solo quando scegli una delle alternative che ti propone.</p>';
+    })()}
+  </div>
+  <div class="panel">
     <h2>Case</h2>
     <form id="fh">
       <div class="field"><label>Nomi delle case, separati da virgola</label><input name="houses" value="${esc(data.houses.join(', '))}"></div>
@@ -1229,6 +1239,11 @@ function renderSettings() {
     } catch (err) { toast('Errore: ' + err.message); }
   };
   $('#bBack').onclick = () => go('/');
+  $('#app').querySelectorAll('[data-forget]').forEach((b) => b.onclick = () => {
+    const L = data.learn || {};
+    delete (b.dataset.forget === 't' ? L.targets : L.words)[b.dataset.k];
+    persist(); renderSettings();
+  });
 }
 
 /* ---------- Avvio ---------- */
