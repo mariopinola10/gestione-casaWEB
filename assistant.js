@@ -10,8 +10,7 @@
 
 const AI_MODELS = [
   { id: 'Qwen2.5-0.5B-Instruct', label: 'Qwen 2.5 0.5B · circa 0,4 GB · leggero (consigliato)', size: '0,4 GB' },
-  { id: 'Qwen2.5-1.5B-Instruct', label: 'Qwen 2.5 1.5B · circa 1 GB · serve una GPU discreta', size: '1 GB' },
-  { id: 'Qwen2.5-3B-Instruct', label: 'Qwen 2.5 3B · circa 2 GB · più preciso, per PC', size: '2 GB' }
+  { id: 'Qwen2.5-1.5B-Instruct', label: 'Qwen 2.5 1.5B · circa 1 GB · solo con GPU da almeno 1 GB', size: '1 GB' }
 ];
 const STOP = new Set(('il lo la i gli le un uno una di a da in con su per tra fra e o ed che cosa quale quali come dove quanto quanti ' +
   'quando mi ti si ci vi del dello della dei degli delle nel nello nella nei negli nelle al allo alla ai agli alle dal dalla ' +
@@ -180,8 +179,11 @@ async function loadAI(modelId) {
   const g = await gpuInfo();
   if (!g.ok) { toast(g.why); return; }
   const heavy = !/0\.5B/.test(modelId);
-  if (heavy && g.maxBuf && g.maxBuf < 1024 * 1024 * 1024 &&
-      !confirm('La GPU di questo dispositivo ha poca memoria: il modello scelto potrebbe bloccare il computer. Consigliato il modello 0.5B. Continuare comunque?')) return;
+  // Limite di 1 GB: il modello 1.5B si attiva solo se la GPU dichiara almeno 1 GB per buffer
+  if (heavy && (!g.maxBuf || g.maxBuf < 1024 * 1024 * 1024)) {
+    toast('Questa GPU dichiara meno di 1 GB: uso il modello leggero 0.5B.');
+    modelId = 'Qwen2.5-0.5B-Instruct';
+  }
   if (!confirm('L\'AI usa la scheda grafica al massimo: durante il caricamento e le risposte il dispositivo può rallentare molto. Chiudi le altre schede pesanti. Avviare?')) return;
   const full = `${modelId}-${g.f16 ? 'q4f16_1' : 'q4f32_1'}-MLC`;
   ai.loading = true; ai.progress = 'Avvio…'; renderAssistant();
