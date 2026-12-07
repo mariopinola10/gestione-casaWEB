@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.8.1';
+const APP_VERSION = '1.9.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -190,11 +190,125 @@ function toast(msg) {
   toast._t = setTimeout(() => t.classList.remove('show'), 2800);
 }
 function safeGet(key, fallback) {
+  if (vault.key && SECURE_KEYS.includes(key)) return key in vault.mem ? vault.mem[key] : fallback;
   try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : fallback; } catch { return fallback; }
 }
 function safeSet(key, val) {
+  if (vault.key && SECURE_KEYS.includes(key)) { vault.mem[key] = val; vaultWrite(key, JSON.stringify(val)); return true; }
   try { localStorage.setItem(key, JSON.stringify(val)); return true; } catch (e) { toast('Spazio sul dispositivo esaurito: configura GitHub per le foto'); return false; }
 }
+
+/* ---------- Password di accesso (cifratura AES-GCM dei dati sul dispositivo) ----------
+   Con la password attiva, schede e impostazioni (compreso il token GitHub) sono salvate cifrate:
+   senza password non si leggono, neanche aprendo la memoria del browser. */
+const LS_LOCK = 'casa.lock.v1';
+const SECURE_KEYS = ['casa.data.v1', 'casa.cfg.v1'];
+const PBKDF2_ITER = 310000;
+const vault = { key: null, mem: {}, chain: Promise.resolve() };
+const b64e = (u8) => { let b = ''; for (let i = 0; i < u8.length; i += 0x8000) b += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(b); };
+const b64d = (str) => Uint8Array.from(atob(str), (c) => c.charCodeAt(0));
+async function deriveKey(password, salt, iter = PBKDF2_ITER) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function encText(key, text) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text)));
+  const out = new Uint8Array(12 + ct.length); out.set(iv); out.set(ct, 12);
+  return b64e(out);
+}
+async function decText(key, b64) {
+  const all = b64d(b64);
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: all.slice(0, 12) }, key, all.slice(12));
+  return new TextDecoder().decode(pt);
+}
+// scritture cifrate in coda, nell'ordine in cui avvengono
+function vaultWrite(key, json) {
+  const k = vault.key;
+  vault.chain = vault.chain.then(async () => {
+    try { localStorage.setItem(key, JSON.stringify({ __enc: await encText(k, json) })); }
+    catch (e) { toast(/quota/i.test(e.name + e.message) ? 'Spazio sul dispositivo esaurito: configura GitHub per le foto' : 'Errore di cifratura: ' + e.message); }
+  });
+  return vault.chain;
+}
+function lockConf() { try { return JSON.parse(localStorage.getItem(LS_LOCK) || 'null'); } catch { return null; } }
+// Legge (e se serve decifra) le chiavi protette in memoria
+async function vaultOpen(key) {
+  vault.key = key; vault.mem = {};
+  for (const k of SECURE_KEYS) {
+    const raw = localStorage.getItem(k);
+    if (!raw) continue;
+    const j = JSON.parse(raw);
+    if (j && j.__enc) vault.mem[k] = JSON.parse(await decText(key, j.__enc));
+    else { vault.mem[k] = j; vaultWrite(k, raw); }   // dato in chiaro di prima: lo cifro adesso
+  }
+}
+async function setPassword(password) {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const key = await deriveKey(password, salt);
+  const current = {};
+  SECURE_KEYS.forEach((k) => { current[k] = safeGet(k, null); });
+  await vault.chain;
+  vault.key = key; vault.mem = {};
+  localStorage.setItem(LS_LOCK, JSON.stringify({ v: 1, salt: b64e(salt), iter: PBKDF2_ITER, check: await encText(key, 'casa-ok') }));
+  for (const k of SECURE_KEYS) if (current[k] != null) { vault.mem[k] = current[k]; await vaultWrite(k, JSON.stringify(current[k])); }
+}
+async function removePassword() {
+  const current = {};
+  SECURE_KEYS.forEach((k) => { current[k] = safeGet(k, null); });
+  await vault.chain;
+  vault.key = null; vault.mem = {};
+  SECURE_KEYS.forEach((k) => { if (current[k] != null) localStorage.setItem(k, JSON.stringify(current[k])); });
+  localStorage.removeItem(LS_LOCK);
+}
+// Schermata di sblocco: si risolve solo con la password giusta
+function unlockScreen(conf) {
+  return new Promise((resolve) => {
+    const el = document.createElement('div');
+    el.className = 'lock';
+    el.innerHTML = `<form class="lockbox" autocomplete="off">
+      <div class="lockico">🔒</div>
+      <h2>Registro casa</h2>
+      <p class="hint">Inserisci la password per aprire i dati di questo dispositivo.</p>
+      <input type="password" id="lockPw" placeholder="Password" autocomplete="current-password" required>
+      <button class="btn primary" type="submit">Sblocca</button>
+      <p class="lockerr" id="lockErr" hidden></p>
+      <button type="button" class="linkbtn" id="lockReset">Password dimenticata?</button>
+    </form>`;
+    document.body.appendChild(el);
+    document.body.classList.add('locked');
+    const pw = $('#lockPw', el); pw.focus();
+    let tries = 0;
+    $('form', el).onsubmit = async (e) => {
+      e.preventDefault();
+      const btn = $('button[type=submit]', el); btn.disabled = true; btn.textContent = 'Verifico…';
+      try {
+        const key = await deriveKey(pw.value, b64d(conf.salt), conf.iter || PBKDF2_ITER);
+        if (await decText(key, conf.check) !== 'casa-ok') throw new Error('x');
+        await vaultOpen(key);
+        el.remove(); document.body.classList.remove('locked'); resolve();
+      } catch {
+        tries++;
+        const err = $('#lockErr', el); err.hidden = false; err.textContent = 'Password errata.';
+        pw.value = ''; pw.focus();
+        await new Promise((r) => setTimeout(r, Math.min(8000, 400 * 2 ** tries)));   // rallenta i tentativi
+        btn.disabled = false; btn.textContent = 'Sblocca';
+      }
+    };
+    $('#lockReset', el).onclick = () => {
+      if (!confirm('Senza password i dati di questo dispositivo non si possono aprire.\n\nVuoi cancellarli da QUESTO dispositivo? Le schede salvate su GitHub restano: dopo dovrai reinserire il token nelle impostazioni e scaricarle.')) return;
+      [...SECURE_KEYS, LS_LOCK, 'casa.meta.v1'].forEach((k) => localStorage.removeItem(k));
+      location.reload();
+    };
+  });
+}
+// Blocco automatico: se l'app resta in background più di 10 minuti
+const AUTOLOCK_MIN = 10;
+document.addEventListener('visibilitychange', () => {
+  if (!vault.key) return;
+  if (document.hidden) vault.hiddenAt = Date.now();
+  else if (vault.hiddenAt && Date.now() - vault.hiddenAt > AUTOLOCK_MIN * 60000 && !/^#\/(edit|new)/.test(location.hash)) location.reload();
+});
 function normalize(d) {
   if (!Array.isArray(d.houses) || !d.houses.length) d.houses = ['Casa'];
   if (!Array.isArray(d.items)) d.items = [];
@@ -561,6 +675,7 @@ function route() {
   $('#btnAdd').classList.toggle('hidden', !!view && !['list', 'cat', 'room'].includes(view));
   $('#btnBack').classList.toggle('hidden', !view);
   document.body.classList.toggle('has-actionbar', view === 'item');
+  $('#app').dataset.view = view || 'home';
   window.scrollTo(0, 0);
   if (!view) return renderHome();
   if (view === 'list') return renderList();
@@ -1149,6 +1264,21 @@ function renderSettings() {
     <p class="hint">Le <b>email</b> arrivano da GitHub: nel repository dati c'è un'automazione giornaliera che apre una "issue" con i promemoria, e GitHub te la invia per email. Vedi il README.</p>
   </div>
   <div class="panel">
+    <h2>🔒 Password di accesso</h2>
+    ${vault.key ? `<p class="hint">✅ Attiva: schede, impostazioni e token GitHub sono cifrati su questo dispositivo. L'app si blocca alla riapertura e dopo ${AUTOLOCK_MIN} minuti in background.</p>` : '<p class="hint">⚠️ Non attiva: chi usa questo browser vede le schede e può usare il tuo token GitHub.</p>'}
+    <form id="fpw">
+      <div class="row2">
+        <div class="field"><label>${vault.key ? 'Nuova password' : 'Password'}</label><input type="password" name="p1" autocomplete="new-password" minlength="6" required></div>
+        <div class="field"><label>Ripeti password</label><input type="password" name="p2" autocomplete="new-password" minlength="6" required></div>
+      </div>
+      <div class="actions">
+        <button class="btn primary small" type="submit">${vault.key ? 'Cambia password' : 'Attiva password'}</button>
+        ${vault.key ? '<button class="btn small" type="button" id="bLockNow">🔒 Blocca ora</button><button class="btn small danger" type="button" id="bPwOff">Disattiva</button>' : ''}
+      </div>
+      <p class="hint">La password vale per questo dispositivo: impostala su ognuno (telefono, PC). Non viene mai inviata a GitHub. Se la dimentichi, cancelli i dati locali e li riscarichi da GitHub con il token.</p>
+    </form>
+  </div>
+  <div class="panel">
     <h2>🧠 Cosa ha imparato l'assistente</h2>
     ${(() => {
       const L = data.learn || {};
@@ -1239,6 +1369,19 @@ function renderSettings() {
     } catch (err) { toast('Errore: ' + err.message); }
   };
   $('#bBack').onclick = () => go('/');
+  $('#fpw').onsubmit = async (e) => {
+    e.preventDefault();
+    const f = e.target, p1 = f.p1.value, p2 = f.p2.value;
+    if (p1 !== p2) return toast('Le due password non coincidono');
+    if (p1.length < 6) return toast('Almeno 6 caratteri');
+    toast('Cifro i dati…');
+    try { await setPassword(p1); toast('🔒 Password attiva'); renderSettings(); } catch (err) { toast('Errore: ' + err.message); }
+  };
+  if ($('#bLockNow')) $('#bLockNow').onclick = async () => { await vault.chain; location.reload(); };
+  if ($('#bPwOff')) $('#bPwOff').onclick = async () => {
+    if (!confirm('Disattivare la password? I dati di questo dispositivo torneranno leggibili senza password.')) return;
+    await removePassword(); toast('Password disattivata'); renderSettings();
+  };
   $('#app').querySelectorAll('[data-forget]').forEach((b) => b.onclick = () => {
     const L = data.learn || {};
     delete (b.dataset.forget === 't' ? L.targets : L.words)[b.dataset.k];
@@ -1248,6 +1391,8 @@ function renderSettings() {
 
 /* ---------- Avvio ---------- */
 async function init() {
+  const conf = lockConf();
+  if (conf) await unlockScreen(conf);
   await loadData();
   $('#btnBack').onclick = () => { if (history.length > 1 && location.hash && location.hash !== '#/') history.back(); else go('/'); };
   $('#btnHome').onclick = () => { ui.cat = 'tutto'; ui.q = ''; ui.room = 'tutte'; go('/'); route(); };

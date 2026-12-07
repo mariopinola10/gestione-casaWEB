@@ -844,3 +844,36 @@ ul.dishes .dn b { display: block; font-weight: 600; }
 ul.dishes .dn small { color: var(--muted); font-size: 13px; }
 ul.dishes .dp { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
 [data-hidefor][hidden], [data-dishes][hidden] { display: none !important; }
+
+/* ---------- Schermi larghi (v1.9) ---------- */
+@media (min-width: 900px) {
+  main { max-width: 1180px; padding: 18px 24px; }
+  /* filtri su più righe invece dello scorrimento orizzontale */
+  .chips { flex-wrap: wrap; overflow: visible; }
+  .tiles { grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); }
+  .tiles.items { grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); }
+  .summary { max-width: 720px; }
+  /* scheda: pannelli su due colonne */
+  main[data-view="item"] { column-count: 2; column-gap: 16px; }
+  main[data-view="item"] > .panel { break-inside: avoid; display: inline-block; width: 100%; margin-top: 0; margin-bottom: 14px; }
+  /* moduli e impostazioni più leggibili */
+  main[data-view="edit"], main[data-view="new"], main[data-view="ai"], main[data-view="notifiche"] { max-width: 920px; }
+  main[data-view="settings"] { column-count: 2; column-gap: 16px; }
+  main[data-view="settings"] > .panel, main[data-view="settings"] > .actions { break-inside: avoid; display: inline-block; width: 100%; margin-top: 0; margin-bottom: 14px; }
+  .chatbar { max-width: 920px; }
+}
+@media (min-width: 1500px) {
+  main { max-width: 1440px; }
+}
+
+/* ---------- Schermata di sblocco ---------- */
+body.locked .topbar, body.locked #app, body.locked .fab { visibility: hidden; }
+.lock { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; padding: 20px; background: var(--bg); }
+.lockbox { width: 100%; max-width: 340px; display: flex; flex-direction: column; gap: 12px; text-align: center;
+  background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 28px 22px; box-shadow: var(--shadow-lg); }
+.lockbox h2 { margin: 0; font-size: 20px; }
+.lockbox .hint { margin: 0; }
+.lockico { font-size: 38px; }
+.lockbox input { width: 100%; padding: 12px 14px; font-size: 16px; text-align: center; }
+.lockerr { color: var(--danger); margin: 0; font-weight: 600; }
+.linkbtn { background: none; border: 0; color: var(--muted); text-decoration: underline; cursor: pointer; font-size: 13px; }
