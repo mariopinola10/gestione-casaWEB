@@ -1,0 +1,87 @@
+# Percorso nel repository gestione-casaWEB: .github/workflows/aggiorna-da-zip.yml
+# Carica uno zip nella cartella versioning/ → viene estratto, i file vengono sostituiti
+# e il sito GitHub Pages viene ripubblicato.
+name: Aggiorna app da zip
+
+on:
+  push:
+    paths:
+      - 'versioning/*.zip'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: aggiorna-da-zip
+  cancel-in-progress: false
+
+jobs:
+  aggiorna:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Trova lo zip più recente
+        id: zip
+        run: |
+          Z=$(git log -1 --diff-filter=AM --name-only --format= -- 'versioning/*.zip' | tail -1)
+          if [ -z "$Z" ] || [ ! -f "$Z" ]; then Z=$(ls versioning/*.zip | sort | tail -1); fi
+          if [ -z "$Z" ]; then echo "Nessuno zip in versioning/"; exit 1; fi
+          echo "file=$Z" >> "$GITHUB_OUTPUT"
+          echo "Zip da applicare: $Z"
+
+      - name: Estrai e sostituisci i file
+        run: |
+          python3 - "${{ steps.zip.outputs.file }}" <<'PY'
+          import sys, zipfile, os, posixpath
+          z = zipfile.ZipFile(sys.argv[1])
+          names = [n for n in z.namelist() if not n.endswith('/') and '__MACOSX' not in n and not n.endswith('.DS_Store')]
+          # se tutto è dentro un'unica cartella (es. "gestione-casaWEB/"), la tolgo
+          tops = {n.split('/')[0] for n in names}
+          strip = (len(tops) == 1 and all('/' in n for n in names)) and (tops.pop() + '/') or ''
+          ok = 0
+          for n in names:
+              rel = n[len(strip):] if strip and n.startswith(strip) else n
+              rel = posixpath.normpath(rel)
+              if rel.startswith(('..', '/')) or rel.startswith(('.github/', 'versioning/', '.git/')) or rel in ('.git', '.github'):
+                  print('  salto (non consentito):', n); continue
+              os.makedirs(os.path.dirname(rel) or '.', exist_ok=True)
+              with z.open(n) as src, open(rel, 'wb') as dst:
+                  dst.write(src.read())
+              ok += 1
+              print('  aggiornato:', rel)
+          print(f'{ok} file aggiornati')
+          if not ok: sys.exit('Lo zip non contiene file utilizzabili')
+          PY
+
+      - name: Salva le modifiche nel repository
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898341+github-actions[bot]@users.noreply.github.com"
+          git add -A -- . ':!versioning'
+          if git diff --cached --quiet; then
+            echo "Nessuna differenza rispetto alla versione pubblicata"
+          else
+            git commit -m "Aggiornamento da ${{ steps.zip.outputs.file }}"
+            git push
+          fi
+
+      - name: Prepara il sito
+        run: |
+          mkdir -p _site
+          rsync -a --exclude '.git' --exclude '.github' --exclude 'versioning' --exclude '_site' ./ _site/
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deploy
+        uses: actions/deploy-pages@v4
