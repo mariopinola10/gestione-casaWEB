@@ -209,21 +209,40 @@ function parseDraft(text) {
   const joins = t.match(/\b0x[0-9a-f]{1,2}\b/gi); if (joins) ctrl.joinAp2 = joins.join(' · ');
   const price = m(/(\d+(?:[.,]\d{1,2})?)\s?(?:€|euro)/i);
   const sup = m(/\b(?:da|presso|su)\s+([A-Z][\w'&.-]*(?:\s+[A-Z][\w'&.-]*)*)/);
-  let title = t.replace(/^(aggiungi|registra|inserisci|crea|salva|nuova scheda|nuovo|nuova)\s+(?:(?:una|un|uno|la|il|lo)\s+|l'\s*)?(?:scheda\s+)?:?\s*/i, '')
+  let title = t.replace(/\b(?:https?:\/\/|www\.)\S+/gi, ' ').replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, ' ').replace(/^(aggiungi|registra|inserisci|crea|salva|memorizza|nuova scheda|nuovo|nuova)\s+(?:(?:una|un|uno|la|il|lo)\s+|l'\s*)?(?:scheda\s+)?:?\s*/i, '')
     .replace(/\s+(in|nel|nella|nello|del|della|dello|al|alla)\s+(salone|cucina|studio|camera[\w ]*|bagno[\w ]*|terrazzo|balcone|ingresso|corridoio)\b.*$/i, '')
     .split(/[,.;]/)[0].trim();
   if (!title) title = 'Nuova scheda';
   title = title.charAt(0).toUpperCase() + title.slice(1);
-  const draft = { title: title.slice(0, 80), cat: guessCat(t), room, notes: t };
+  const contact = {};
+  const tel = t.match(/(?:\+39\s?)?(?:3\d{2}|0\d{1,4})[\s./-]?\d{2,4}[\s./-]?\d{2,4}(?:[\s./-]?\d{1,4})?/);
+  if (tel) contact.telefono = tel[0].trim();
+  const mail = t.match(/[\w.+-]+@[\w-]+\.[\w.-]+/); if (mail) contact.email = mail[0];
+  const web = t.match(/\b(?:https?:\/\/|www\.)\S+/i); if (web) contact.sito = web[0];
+  const role = t.match(/\b(elettricista|idraulico|caldaista|tecnico[\w ]{0,20}?|amministratore(?: di condominio)?|portiere|antennista|fabbro|imbianchino|muratore|giardiniere|falegname|vetraio|condominio|assicurazione|medico|veterinario|vicin[oa])\b/i);
+  if (role) contact.fornisce = role[1];
+  const isContact = /\b(contatt|numero di|telefono|cell)/i.test(t) || !!role || !!tel || !!mail;
+  const isSupplier = /\b(fornitor\w*|negozio|ditta)\b/i.test(t);
+  if (isContact || isSupplier) {
+    // titolo = nome della persona/ditta: tolgo ruolo, numeri, email, sito e parole di servizio
+    const esc2 = (x) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    [role && role[0], tel && tel[0], mail && mail[0], web && web[0]].filter(Boolean)
+      .forEach((x) => { title = title.replace(new RegExp(esc2(x), 'i'), ' '); });
+    title = title.replace(/\b(contatto|fornitore|negozio|ditta|il|lo|la|numero|telefono|cell(?:ulare)?|di|del|dello|della|tel\.?|email|mail|www)\b/gi, ' ')
+      .replace(/\bdell'/gi, ' ').replace(/\s+/g, ' ').trim();
+    title = title ? title.charAt(0).toUpperCase() + title.slice(1) : 'Nuovo contatto';
+  }
+  const draft = { title: title.slice(0, 80), cat: isSupplier ? 'fornitori' : isContact ? 'contatti' : guessCat(t), room: isContact || isSupplier ? '' : room, notes: t };
+  if (Object.keys(contact).length) draft.contact = contact;
   if (Object.keys(lamp).length) draft.lamp = lamp;
   if (Object.keys(ctrl).length) draft.ctrl = ctrl;
   if (price) draft.price = `${price} €`;
-  if (sup && !knownRooms().some((r) => norm(r) === norm(sup))) draft.supplier = sup;
+  if (sup && !isContact && !knownRooms().some((r) => norm(r) === norm(sup))) draft.supplier = sup;
   return draft;
 }
 function localReply(text) {
   const t = norm(text);
-  if (/^(aggiungi|registra|inserisci|crea|salva|nuova|nuovo)\b/.test(t)) {
+  if (/^(aggiungi|registra|inserisci|crea|salva|nuova|nuovo|memorizza)\b/.test(t)) {
     const draft = parseDraft(text);
     return { text: 'Ho preparato questa scheda. Controllala e salvala, oppure aprila per completarla.', action: { tipo: 'nuova', scheda: draft } };
   }
@@ -315,7 +334,7 @@ Stanze esistenti: ${knownRooms().join(', ')}.
 Categorie valide: ${CATS.map((c) => c.id).join(', ')}.
 
 Se l'utente chiede di AGGIUNGERE, REGISTRARE o MODIFICARE qualcosa, scrivi una frase di conferma e poi UNA azione in questo formato esatto:
-<azione>{"tipo":"nuova","scheda":{"title":"...","cat":"...","room":"...","brand":"...","model":"...","notes":"...","fixture":{"apparecchio":"..."},"lamp":{"attuale":"...","attacco":"...","potenza":"...","kelvin":"...","fornitore":"...","prezzo":"..."},"dimmer":{"modulo":"..."},"ctrl":{"nomeCrestron":"...","joinAp2":"..."},"maint":{"prossima":"AAAA-MM-GG","frequenza":"..."}}}</azione>
+<azione>{"tipo":"nuova","scheda":{"title":"...","cat":"...","room":"...","brand":"...","model":"...","notes":"...","fixture":{"apparecchio":"..."},"lamp":{"attuale":"...","attacco":"...","potenza":"...","kelvin":"...","fornitore":"...","prezzo":"..."},"dimmer":{"modulo":"..."},"ctrl":{"nomeCrestron":"...","joinAp2":"..."},"maint":{"prossima":"AAAA-MM-GG","frequenza":"..."},"contact":{"telefono":"...","email":"...","fornisce":"es. elettricista","indirizzo":"..."}}}</azione>
 <azione>{"tipo":"intervento","id":"ID_SCHEDA","testo":"cosa è stato fatto","data":"AAAA-MM-GG"}</azione>
 <azione>{"tipo":"modifica","id":"ID_SCHEDA","campi":{"room":"...","lamp":{"attacco":"..."}}}</azione>
 Includi solo i campi che conosci. Oggi è ${today()}. Non dire che hai salvato: l'utente conferma con un pulsante.
