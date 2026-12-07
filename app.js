@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -132,6 +132,7 @@ function normalize(d) {
 /* ---------- Persistenza locale ---------- */
 async function loadData() {
   cfg = safeGet(LS_CFG, { branch: 'main', path: 'data.json', autoSync: true });
+  if (cfg.ai && cfg.ai.enabled) { delete cfg.ai.enabled; safeSet(LS_CFG, cfg); }
   meta = safeGet(LS_META, { sha: null, dirty: false, lastSync: null });
   data = safeGet(LS_DATA, null);
   if (!data) {

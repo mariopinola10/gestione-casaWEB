@@ -9,8 +9,8 @@
 'use strict';
 
 const AI_MODELS = [
-  { id: 'Qwen2.5-1.5B-Instruct', label: 'Qwen 2.5 1.5B · circa 1 GB · consigliato', size: '1 GB' },
-  { id: 'Qwen2.5-0.5B-Instruct', label: 'Qwen 2.5 0.5B · circa 0,4 GB · veloce, meno preciso', size: '0,4 GB' },
+  { id: 'Qwen2.5-0.5B-Instruct', label: 'Qwen 2.5 0.5B · circa 0,4 GB · leggero (consigliato)', size: '0,4 GB' },
+  { id: 'Qwen2.5-1.5B-Instruct', label: 'Qwen 2.5 1.5B · circa 1 GB · serve una GPU discreta', size: '1 GB' },
   { id: 'Qwen2.5-3B-Instruct', label: 'Qwen 2.5 3B · circa 2 GB · più preciso, per PC', size: '2 GB' }
 ];
 const STOP = new Set(('il lo la i gli le un uno una di a da in con su per tra fra e o ed che cosa quale quali come dove quanto quanti ' +
@@ -172,13 +172,17 @@ async function gpuInfo() {
   try {
     const a = await navigator.gpu.requestAdapter();
     if (!a) return { ok: false, why: 'WebGPU presente ma nessuna GPU disponibile.' };
-    return { ok: true, f16: a.features.has('shader-f16') };
+    return { ok: true, f16: a.features.has('shader-f16'), maxBuf: a.limits.maxBufferSize || 0, info: (a.info && (a.info.vendor + ' ' + (a.info.architecture || ''))) || '' };
   } catch (e) { return { ok: false, why: e.message }; }
 }
 async function loadAI(modelId) {
   if (ai.loading) return;
   const g = await gpuInfo();
   if (!g.ok) { toast(g.why); return; }
+  const heavy = !/0\.5B/.test(modelId);
+  if (heavy && g.maxBuf && g.maxBuf < 1024 * 1024 * 1024 &&
+      !confirm('La GPU di questo dispositivo ha poca memoria: il modello scelto potrebbe bloccare il computer. Consigliato il modello 0.5B. Continuare comunque?')) return;
+  if (!confirm('L\'AI usa la scheda grafica al massimo: durante il caricamento e le risposte il dispositivo può rallentare molto. Chiudi le altre schede pesanti. Avviare?')) return;
   const full = `${modelId}-${g.f16 ? 'q4f16_1' : 'q4f32_1'}-MLC`;
   ai.loading = true; ai.progress = 'Avvio…'; renderAssistant();
   try {
@@ -187,7 +191,7 @@ async function loadAI(modelId) {
       initProgressCallback: (r) => { ai.progress = r.text || `${Math.round((r.progress || 0) * 100)}%`; const el = $('#aiProg'); if (el) el.textContent = ai.progress; }
     });
     ai.model = full;
-    cfg.ai = { enabled: true, model: modelId }; safeSet(LS_CFG, cfg);
+    cfg.ai = { model: modelId }; safeSet(LS_CFG, cfg);
     toast('AI offline pronta');
   } catch (e) {
     ai.engine = null;
@@ -204,7 +208,7 @@ function compactItem(it) {
     (it.expiry ? ` | scadenza=${it.expiry}` : '') +
     Object.entries(GROUPS).map(([g, def]) => it[g] ? ` | ${def.title.toLowerCase()}: ${kv(it[g])}` : '').join('') +
     ((it.specs || []).length ? ` | specifiche: ${it.specs.map((s) => `${s.k}=${s.v}`).join('; ')}` : '') +
-    (it.notes ? ` | note: ${it.notes.replace(/\s+/g, ' ').slice(0, 300)}` : '') + (logs ? ` | interventi: ${logs}` : '');
+    (it.notes ? ` | note: ${it.notes.replace(/\s+/g, ' ').slice(0, 160)}` : '') + (logs ? ` | interventi: ${logs}` : '');
 }
 function systemPrompt(ctxItems) {
   return `Sei l'assistente del registro di casa di Gerry. Rispondi in italiano, in modo breve e preciso.
@@ -228,13 +232,13 @@ function parseAction(text) {
   try { return JSON.parse(m[1]); } catch { return null; }
 }
 async function aiReply(text, bubble) {
-  const ctx = search(text, 8);
+  const ctx = search(text, 5);
   // includi anche le schede citate nei messaggi precedenti
-  (ui.chat || []).slice(-4).forEach((m) => (m.items || []).forEach((it) => { if (!ctx.includes(it) && ctx.length < 10) ctx.push(it); }));
-  const history = (ui.chat || []).slice(-7, -1).filter((m) => m.text).map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.raw || m.text }));
+  (ui.chat || []).slice(-4).forEach((m) => (m.items || []).forEach((it) => { if (!ctx.includes(it) && ctx.length < 6) ctx.push(it); }));
+  const history = (ui.chat || []).slice(-5, -1).filter((m) => m.text).map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.raw || m.text }));
   const messages = [{ role: 'system', content: systemPrompt(ctx) }, ...history, { role: 'user', content: text }];
   let out = '';
-  const stream = await ai.engine.chat.completions.create({ messages, stream: true, temperature: 0.2, max_tokens: 700 });
+  const stream = await ai.engine.chat.completions.create({ messages, stream: true, temperature: 0.2, max_tokens: 350 });
   for await (const chunk of stream) {
     out += chunk.choices[0]?.delta?.content || '';
     if (bubble) bubble.textContent = out.replace(/<azione>[\s\S]*?(<\/azione>|$)/gi, '').trim();
@@ -320,7 +324,7 @@ function renderAssistant() {
   const sel = (cfg.ai && cfg.ai.model) || AI_MODELS[0].id;
   $('#app').innerHTML = `
     <div class="panel aibar">
-      <div><b>Motore:</b> ${engineLabel}</div>
+      <div><b>Motore:</b> ${engineLabel} ${ai.engine ? '<button class="btn small" id="aiOff">⏏ Spegni AI</button>' : ''}</div>
       ${ai.engine ? '' : ai.loading
         ? `<div class="hint">Download e avvio del modello (solo la prima volta)… <span id="aiProg">${esc(ai.progress)}</span></div>`
         : `<details><summary class="hint">Attiva l'AI offline (risposte in linguaggio naturale)</summary>
@@ -340,6 +344,7 @@ function renderAssistant() {
   const chat = $('#chat'); chat.scrollTop = chat.scrollHeight;
   window.scrollTo(0, document.body.scrollHeight);
   const load = $('#aiLoad'); if (load) load.onclick = () => loadAI($('#aiModel').value);
+  const off = $('#aiOff'); if (off) off.onclick = async () => { try { await ai.engine.unload(); } catch { /* ignora */ } ai.engine = null; ai.model = null; toast('AI spenta: torno alla ricerca locale'); renderAssistant(); };
   $('#chatForm').onsubmit = (e) => { e.preventDefault(); const v = $('#chatIn').value.trim(); if (v) sendChat(v); };
   $('#app').querySelectorAll('[data-ex]').forEach((b) => b.onclick = () => sendChat(b.dataset.ex));
   $('#app').querySelectorAll('[data-open]').forEach((b) => b.onclick = () => go(`/item/${b.dataset.open}`));
@@ -375,4 +380,4 @@ async function sendChat(text) {
   ai.busy = false; renderAssistant();
 }
 // Ricarica automatica del modello se era già stato attivato (usa la cache del browser)
-function maybeAutoloadAI() { if (cfg.ai && cfg.ai.enabled && !ai.engine && !ai.loading) loadAI(cfg.ai.model); }
+function maybeAutoloadAI() { /* disattivato: il modello si avvia solo su richiesta esplicita */ }
