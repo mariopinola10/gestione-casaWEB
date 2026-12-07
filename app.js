@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.4.1';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -922,12 +922,21 @@ async function init() {
   $('#btnAdd').onclick = () => go('/new');
   window.addEventListener('hashchange', route);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeViewer(); });
+  $('#appVer').textContent = 'v' + APP_VERSION;
   updateSyncBadge();
   route();
   if (ghConfigured() && !meta.dirty) ghPull(true);
   maybeAutoloadAI();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('sw.js').catch(() => {});
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.register('sw.js').then((reg) => reg.update()).catch(() => {});
+    // Quando viene installata una nuova versione: ricarica (se non stai modificando una scheda)
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return;
+      if (/^#\/(edit|new)/.test(location.hash)) { toast('Nuova versione disponibile: verrà caricata alla prossima apertura'); return; }
+      reloading = true; toast('Nuova versione installata: ricarico…'); setTimeout(() => location.reload(), 1200);
+    });
   }
 }
 init();
