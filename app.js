@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.4.1';
+const APP_VERSION = '1.5.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -16,12 +16,13 @@ const CATS = [
   { id: 'impianti', label: 'Impianti', icon: '⚡' },
   { id: 'domotica', label: 'Domotica', icon: '🎛️' },
   { id: 'sicurezza', label: 'Sicurezza', icon: '🚨' },
-  { id: 'ricambi', label: 'Ricambi e acquisti', icon: '🔩' },
-  { id: 'interventi', label: 'Interventi', icon: '🛠️' },
+  { id: 'contatti', label: 'Contatti', icon: '📞' },
   { id: 'fornitori', label: 'Fornitori', icon: '🏪' },
-  { id: 'strumenti', label: 'Strumenti', icon: '🧰' },
+  { id: 'ricambi', label: 'Ricambi e acquisti', icon: '🔩' },
   { id: 'manuali', label: 'Manuali e documenti', icon: '📘' },
   { id: 'istruzioni', label: 'Istruzioni operative', icon: '📋' },
+  { id: 'interventi', label: 'Interventi', icon: '🛠️' },
+  { id: 'strumenti', label: 'Strumenti', icon: '🧰' },
   { id: 'note', label: 'Note', icon: '📝' }
 ];
 const STATUSES = [
@@ -78,9 +79,9 @@ const GROUPS = {
       ['scorte', 'Quantità di scorta']]
   },
   contact: {
-    title: 'Contatti fornitore', icon: '📇', openFor: ['fornitori'], showFor: ['fornitori'],
+    title: 'Contatti', icon: '📇', openFor: ['fornitori', 'contatti'], showFor: ['fornitori', 'contatti'],
     fields: [['referente', 'Referente'], ['telefono', 'Telefono', '', 'tel'], ['email', 'Email', '', 'email'], ['sito', 'Sito web', 'https://…', 'url'],
-      ['indirizzo', 'Indirizzo'], ['orari', 'Orari'], ['fornisce', 'Cosa fornisce', 'es. materiale elettrico, lampadine'],
+      ['indirizzo', 'Indirizzo'], ['orari', 'Orari'], ['fornisce', 'Cosa fa / cosa fornisce', 'es. elettricista, materiale elettrico, amministratore'],
       ['esperienza', 'Come ci siamo trovati', 'tempi, prezzi, assistenza…']]
   },
   doc: {
@@ -431,9 +432,12 @@ function route() {
   closeViewer();
   const h = location.hash.replace(/^#/, '') || '/';
   const [, view, id] = h.split('/');
-  $('#btnAdd').classList.toggle('hidden', !!view && view !== 'list');
+  $('#btnAdd').classList.toggle('hidden', !!view && !['list', 'cat', 'room'].includes(view));
   window.scrollTo(0, 0);
-  if (!view || view === 'list') return renderList();
+  if (!view) return renderHome();
+  if (view === 'list') return renderList();
+  if (view === 'cat') { ui.cat = decodeURIComponent(id || 'tutto'); ui.room = 'tutte'; return renderList(); }
+  if (view === 'room') { ui.room = decodeURIComponent(id || 'tutte'); ui.cat = 'tutto'; return renderList(); }
   if (view === 'item') return renderItem(id);
   if (view === 'edit') return renderEdit(id);
   if (view === 'new') return renderEdit(null, id);
@@ -492,8 +496,36 @@ function cardHtml(it) {
     </div>
   </div>`;
 }
-function renderList() {
+function renderHome() {
   $('#pageTitle').textContent = 'Casa';
+  ui.q = '';
+  const scope = data.items.filter((it) => ui.house === 'tutte' || it.house === ui.house);
+  const n = (f) => scope.filter(f).length;
+  const openN = n((i) => OPEN_STATUSES.includes(i.status));
+  const dueN = n((i) => { const d = daysTo(nextDate(i)); return d !== null && d <= 60; });
+  const rooms = [...new Set(scope.map((i) => i.room).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const tile = (href, icon, label, count, cls = '') => `<a class="tile ${cls}" href="#${href}"><span class="ti">${icon}</span><span class="tl">${esc(label)}</span><span class="tn">${count}</span></a>`;
+  $('#app').innerHTML = `
+    <input class="search" id="q" type="search" placeholder="Cerca in tutta la casa…" autocomplete="off">
+    ${data.houses.length > 1 ? `<div class="chips">${['tutte', ...data.houses].map((h) => `<button class="chip ${ui.house === h ? 'active' : ''}" data-house="${esc(h)}">${h === 'tutte' ? 'Tutte le case' : '🏠 ' + esc(h)}</button>`).join('')}</div>` : ''}
+    <div class="tiles quick">
+      ${tile('/cat/aperti', '📌', 'Da fare', openN, openN ? 'warn' : '')}
+      ${tile('/scadenze', '⏰', 'Scadenze', dueN, dueN ? 'warn' : '')}
+      ${tile('/ai', '🤖', 'Assistente', '›')}
+      ${tile('/cat/tutto', '🗂️', 'Tutte le schede', scope.length)}
+    </div>
+    <h2 class="sect">Categorie</h2>
+    <div class="tiles">${CATS.map((c) => tile(`/cat/${c.id}`, c.icon, c.label, n((i) => i.cat === c.id), n((i) => i.cat === c.id) ? '' : 'is-empty')).join('')}</div>
+    ${rooms.length ? `<h2 class="sect">Stanze</h2><div class="tiles rooms">${rooms.map((r) => tile(`/room/${encodeURIComponent(r)}`, '📍', r, n((i) => i.room === r))).join('')}</div>` : ''}`;
+  const q = $('#q');
+  q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && q.value.trim()) { ui.q = q.value.trim(); ui.cat = 'tutto'; ui.room = 'tutte'; go('/list'); } });
+  q.addEventListener('input', () => { if (q.value.trim().length >= 3) { ui.q = q.value; ui.cat = 'tutto'; ui.room = 'tutte'; go('/list'); } });
+  $('#app').querySelectorAll('[data-house]').forEach((b) => b.onclick = () => { ui.house = b.dataset.house; renderHome(); });
+}
+
+function renderList() {
+  const curCat = ui.cat === 'aperti' ? { icon: '📌', label: 'Da fare' } : ui.cat !== 'tutto' ? catOf(ui.cat) : null;
+  $('#pageTitle').textContent = curCat ? `${curCat.icon} ${curCat.label}` : (ui.room !== 'tutte' ? `📍 ${ui.room}` : 'Tutte le schede');
   const items = data.items.filter(matches).sort((a, b) => (!a.room - !b.room) || (a.room || '').localeCompare(b.room || '') || (a.title || '').localeCompare(b.title || ''));
   const houseScope = data.items.filter((it) => ui.house === 'tutte' || it.house === ui.house);
   const scope = houseScope.filter(inScope);
@@ -535,9 +567,11 @@ function renderList() {
     if (act) row.scrollLeft = act.offsetLeft - row.clientWidth / 2 + act.clientWidth / 2;
   });
   const q = $('#q');
+  if (ui.q) { q.focus(); q.setSelectionRange(q.value.length, q.value.length); }
   q.addEventListener('input', () => { ui.q = q.value; const pos = q.selectionStart; renderList(); const nq = $('#q'); nq.focus(); nq.setSelectionRange(pos, pos); });
-  $('#app').querySelectorAll('[data-cat]').forEach((b) => b.onclick = () => { ui.cat = b.dataset.cat; renderList(); });
-  $('#app').querySelectorAll('[data-room]').forEach((b) => b.onclick = () => { ui.room = b.dataset.room; renderList(); });
+  const toList = () => { if (location.hash !== '#/list') history.replaceState(null, '', '#/list'); renderList(); };
+  $('#app').querySelectorAll('[data-cat]').forEach((b) => b.onclick = () => { ui.cat = b.dataset.cat; toList(); });
+  $('#app').querySelectorAll('[data-room]').forEach((b) => b.onclick = () => { ui.room = b.dataset.room; toList(); });
   $('#app').querySelectorAll('[data-house]').forEach((b) => b.onclick = () => { ui.house = b.dataset.house; ui.room = 'tutte'; renderList(); });
   $('#app').querySelectorAll('.card').forEach((c) => c.onclick = () => go(`/item/${c.dataset.id}`));
   $('#app').querySelectorAll('[data-goto]').forEach((s) => s.onclick = () => {
@@ -919,7 +953,7 @@ async function init() {
   $('#btnHome').onclick = () => { ui.cat = 'tutto'; ui.q = ''; ui.room = 'tutte'; go('/'); route(); };
   $('#btnSettings').onclick = () => go('/settings');
   $('#btnAI').onclick = () => go('/ai');
-  $('#btnAdd').onclick = () => go('/new');
+  $('#btnAdd').onclick = () => go(ui.cat && !['tutto', 'aperti'].includes(ui.cat) && /^#\/(cat|list|room)/.test(location.hash) ? `/new/${ui.cat}` : '/new');
   window.addEventListener('hashchange', route);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeViewer(); });
   $('#appVer').textContent = 'v' + APP_VERSION;

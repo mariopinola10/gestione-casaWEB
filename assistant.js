@@ -50,7 +50,8 @@ const FIELD_HINTS = [
 const CAT_HINTS = [
   [/lampad|luce|luci|faretto|faretti|piantana|applique|neon|led\b|tubo|plafonier/, 'illuminazione'],
   [/frigo|lavastovigl|lavatric|asciugatric|forno|piano cottura|microonde|cappa|aspirapolver/, 'elettrodomestici'],
-  [/fornitor|negozio|idraulico|elettricista|tecnico|ditta/, 'fornitori'],
+  [/idraulico|elettricista|tecnico|amministrator|vicin|portier|emergenz/, 'contatti'],
+  [/fornitor|negozio|ditta/, 'fornitori'],
   [/manual|scheda tecnica|garanzi|document/, 'manuali'],
   [/istruzion|procedur|come si/, 'istruzioni'],
   [/ricambi|comprat|acquist|ordinat|pezzo|filtro|batteri/, 'ricambi'],
@@ -96,6 +97,7 @@ const KIND_HINTS = [
   [/elettrodomest/, (i) => i.cat === 'elettrodomestici', 'elettrodomestici'],
   [/ricamb|scort/, (i) => i.cat === 'ricambi' || !!i.spare, 'ricambi'],
   [/fornitor|negoz/, (i) => i.cat === 'fornitori', 'fornitori'],
+  [/contatt|telefon|numer|tecnic|elettricist|idraulic|amministrator|emergenz/, (i) => i.cat === 'contatti' || i.cat === 'fornitori', 'contatti'],
   [/manual|document|scheda tecnica|garanzi/, (i) => i.cat === 'manuali', 'manuali e documenti'],
   [/istruzion|procedur|come si fa|come fare/, (i) => i.cat === 'istruzioni', 'istruzioni operative'],
   [/sicurezz|rilevator/, (i) => i.cat === 'sicurezza', 'dispositivi di sicurezza'],
