@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.2.3';
+const APP_VERSION = '1.3.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -410,8 +410,7 @@ function cardHtml(it) {
 }
 function renderList() {
   $('#pageTitle').textContent = 'Casa';
-  const sortKey = (i) => `${(i.room || '~').toLowerCase()}|${(i.title || '').toLowerCase()}`;
-  const items = data.items.filter(matches).sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+  const items = data.items.filter(matches).sort((a, b) => (!a.room - !b.room) || (a.room || '').localeCompare(b.room || '') || (a.title || '').localeCompare(b.title || ''));
   const houseScope = data.items.filter((it) => ui.house === 'tutte' || it.house === ui.house);
   const scope = houseScope.filter(inScope);
   const count = (id) => id === 'tutto' ? scope.length : id === 'aperti'
@@ -491,7 +490,7 @@ function renderItem(id) {
   const groupsHtml = Object.entries(GROUPS).map(([g, def]) => {
     const vals = it[g] || {};
     const r = def.fields.filter(([k]) => vals[k]).map(([k, label]) => [label, fmtVal(g, k, vals[k]), true]);
-    return r.length ? `<div class="panel"><h2>${def.icon} ${esc(def.title)}</h2>${kvHtml(r)}</div>` : '';
+    return r.length ? `<div class="panel" data-grp="${g}"><h2>${def.icon} ${esc(def.title)}</h2>${kvHtml(r)}</div>` : '';
   }).join('');
   const spares = data.items.filter((i) => i.spare && i.spare.per === it.id);
   const sparesHtml = spares.length ? `<div class="panel"><h2>🔁 Ricambi e scorte per questa scheda</h2><div class="list">${spares.map(cardHtml).join('')}</div></div>` : '';
