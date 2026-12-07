@@ -788,3 +788,24 @@ ul.files li { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tile.is-empty { opacity: .55; }
 .tiles.rooms .tile { min-height: 48px; padding: 10px 12px; }
 .tiles.rooms .tile .ti { font-size: 16px; }
+
+/* v1.6.0 – riquadri scheda, collegamenti, barra azioni fissa */
+.icon-btn.hidden { display: none; }
+.tiles.items { grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr)); margin-top: 8px; }
+.itile { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 10px; padding: 10px 12px; min-height: 58px; cursor: pointer; }
+.itile .ti { font-size: 20px; line-height: 1; }
+.itile .tt { display: flex; flex-direction: column; min-width: 0; }
+.itile .tt b { font-weight: 600; font-size: 14.5px; line-height: 1.25; overflow-wrap: anywhere; }
+.itile .tt small { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+.itile .tb { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.relchips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+.relchips .chip { display: inline-flex; align-items: center; gap: 6px; }
+.relchips .x { border: 0; background: none; color: var(--muted); cursor: pointer; font-size: 13px; padding: 0 2px; }
+.relpick { display: flex; gap: 8px; }
+.relpick input { flex: 1; }
+body.has-actionbar { padding-bottom: 96px; }
+.actionbar { position: fixed; left: 0; right: 0; bottom: 0; z-index: 15; display: flex; gap: 8px; justify-content: center;
+  padding: 10px 12px; padding-bottom: max(10px, env(safe-area-inset-bottom));
+  background: var(--surface, var(--bg)); border-top: 1px solid var(--line); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+.actionbar .btn { flex: 1; max-width: 220px; }
+.topbar h1 { min-width: 0; }

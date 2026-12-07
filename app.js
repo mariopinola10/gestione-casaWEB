@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.5.1';
+const APP_VERSION = '1.6.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -263,7 +263,12 @@ async function ghPush(silent = false) {
   } catch (e) { toast(e.message); }
   updateSyncBadge();
 }
-function setBadge(t) { $('#syncBadge').textContent = t; }
+function setBadge(t) {
+  const el = $('#syncBadge');
+  el.title = t;
+  // su schermi stretti mostro solo il simbolo, per lasciare spazio al titolo
+  el.textContent = window.matchMedia('(max-width: 480px)').matches ? (t.startsWith('solo') ? '⌂' : t.split(' ')[0]) : t;
+}
 function updateSyncBadge() {
   if (!ghConfigured()) return setBadge('solo locale');
   setBadge(meta.dirty ? '● da salvare' : '✓ sincronizzato');
@@ -433,6 +438,8 @@ function route() {
   const h = location.hash.replace(/^#/, '') || '/';
   const [, view, id] = h.split('/');
   $('#btnAdd').classList.toggle('hidden', !!view && !['list', 'cat', 'room'].includes(view));
+  $('#btnBack').classList.toggle('hidden', !view);
+  document.body.classList.toggle('has-actionbar', view === 'item');
   window.scrollTo(0, 0);
   if (!view) return renderHome();
   if (view === 'list') return renderList();
@@ -496,6 +503,39 @@ function cardHtml(it) {
     </div>
   </div>`;
 }
+function tileHtml(it, tag = '') {
+  const c = catOf(it.cat);
+  const st = statusOf(it.status);
+  const d = daysTo(nextDate(it));
+  const sub = [it.room || 'Senza stanza', data.houses.length > 1 ? it.house : ''].filter(Boolean).join(' · ');
+  return `<div class="card itile" data-id="${esc(it.id)}">
+    <span class="ti">${c.icon}</span>
+    <span class="tt"><b>${esc(it.title)}</b><small>${esc(sub)}</small></span>
+    <span class="tb">${tag ? `<span class="badge muted">${esc(tag)}</span>` : ''}${st && st.id !== 'ok' ? `<span class="badge ${st.cls}">${esc(st.label)}</span>` : ''}${d !== null && d <= 60 ? `<span class="badge ${d < 0 ? 'danger' : 'warn'}">⏰</span>` : ''}</span>
+  </div>`;
+}
+// Tutti i collegamenti di una scheda, in entrambe le direzioni
+function relationsOf(it) {
+  const out = new Map();
+  const add = (x, label) => { if (x && x.id !== it.id && !out.has(x.id)) out.set(x.id, { it: x, label }); };
+  const byId = (id) => data.items.find((i) => i.id === id);
+  (it.rel || []).forEach((id) => add(byId(id), 'Collegato'));
+  data.items.forEach((i) => { if ((i.rel || []).includes(it.id)) add(i, 'Collegato'); });
+  const RL = { spare: 'Ricambio', doc: 'Manuale', howto: 'Istruzione' };
+  Object.entries(RL).forEach(([g, label]) => {
+    if (it[g] && it[g].per) add(byId(it[g].per), 'Riferito a');
+    data.items.forEach((i) => { if (i[g] && i[g].per === it.id) add(i, label); });
+  });
+  const sup = supplierCard(it.supplier) || supplierCard(it.lamp && it.lamp.fornitore);
+  if (sup) add(sup, 'Fornitore');
+  if (it.cat === 'fornitori') {
+    const n = it.title.trim().toLowerCase();
+    data.items.forEach((i) => { if ([i.supplier, i.lamp && i.lamp.fornitore].some((x) => x && x.trim().toLowerCase() === n)) add(i, 'Acquisto'); });
+  }
+  return [...out.values()];
+}
+function itemLabel(i) { return `${i.title} · ${i.room || catOf(i.cat).label}`; }
+
 function renderHome() {
   $('#pageTitle').textContent = 'Casa';
   ui.q = '';
@@ -544,13 +584,7 @@ function renderList() {
   const houseSel = data.houses.length > 1
     ? `<div class="chips">${['tutte', ...data.houses].map((h) => `<button class="chip ${ui.house === h ? 'active' : ''}" data-house="${esc(h)}">${h === 'tutte' ? 'Tutte le case' : '🏠 ' + esc(h)}</button>`).join('')}</div>`
     : '';
-  // Raggruppa per stanza
-  let html = '', lastRoom = null;
-  items.forEach((it) => {
-    const r = it.room || 'Senza stanza';
-    if (r !== lastRoom) { html += `<div class="group">${esc(r)}</div>`; lastRoom = r; }
-    html += cardHtml(it);
-  });
+  const html = items.length ? `<div class="tiles items">${items.map((it) => tileHtml(it)).join('')}</div>` : '';
   $('#app').innerHTML = `
     <input class="search" id="q" type="search" placeholder="Cerca: modello, join, attacco, stanza…" value="${esc(ui.q)}">
     ${houseSel}
@@ -613,13 +647,11 @@ function renderItem(id) {
     const r = def.fields.filter(([k]) => vals[k]).map(([k, label]) => [label, fmtVal(g, k, vals[k]), true]);
     return r.length ? `<div class="panel" data-grp="${g}"><h2>${def.icon} ${esc(def.title)}</h2>${kvHtml(r)}</div>` : '';
   }).join('');
-  const relHtml = Object.entries(REL_LABEL).map(([g, label]) => {
-    const rel = data.items.filter((i) => i[g] && i[g].per === it.id);
-    return rel.length ? `<div class="panel"><h2>${label} collegati</h2><div class="list">${rel.map(cardHtml).join('')}</div></div>` : '';
-  }).join('');
-  const buys = it.cat === 'fornitori' ? data.items.filter((i) => i.id !== it.id &&
-    [i.supplier, i.lamp && i.lamp.fornitore].some((x) => x && x.trim().toLowerCase() === it.title.trim().toLowerCase())) : [];
-  const buysHtml = buys.length ? `<div class="panel"><h2>🛒 Acquisti da questo fornitore</h2><div class="list">${buys.map(cardHtml).join('')}</div></div>` : '';
+  const rels = relationsOf(it);
+  const relHtml = `<div class="panel"><h2>🔗 Collegamenti</h2>
+      ${rels.length ? `<div class="tiles items">${rels.map((r) => tileHtml(r.it, r.label)).join('')}</div>` : '<div class="hint">Nessun collegamento. Aggiungilo da ✏️ Modifica.</div>'}
+    </div>`;
+  const buysHtml = '';
   const steps = (it.steps || []).filter(Boolean);
   const stepsHtml = steps.length ? `<div class="panel"><h2>📋 Procedura</h2><ol class="steps">${steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol></div>` : '';
   const links = linksOf(it);
@@ -660,11 +692,10 @@ function renderItem(id) {
         <button class="btn primary small" type="submit">Aggiungi</button>
       </form>
     </div>
-    <div class="actions">
+    <div class="actionbar">
       <button class="btn primary" id="bEdit">✏️ Modifica</button>
       <button class="btn" id="bDup">⧉ Duplica</button>
       <button class="btn danger" id="bDel">🗑 Elimina</button>
-      <button class="btn" id="bBack">← Indietro</button>
     </div>`;
   let photoErr = false;
   const needsGh = photos.some((p) => p.path && !p.data);
@@ -685,15 +716,16 @@ function renderItem(id) {
   $('#app').querySelectorAll('[data-file]').forEach((b) => b.onclick = () => openFile(it.files[Number(b.dataset.file)]));
   $('#app').querySelectorAll('[data-delfile]').forEach((b) => b.onclick = () => deleteFile(it, Number(b.dataset.delfile)));
   $('#bEdit').onclick = () => go(`/edit/${it.id}`);
-  $('#bBack').onclick = () => history.length > 1 ? history.back() : go('/');
   $('#bDup').onclick = () => {
     const copy = JSON.parse(JSON.stringify(it));
-    copy.id = uid(); copy.title += ' (copia)'; copy.log = []; copy.photos = []; copy.updated = new Date().toISOString();
+    copy.id = uid(); copy.title += ' (copia)'; copy.log = []; copy.photos = []; copy.files = []; copy.updated = new Date().toISOString();
     data.items.push(copy); persist(); go(`/edit/${copy.id}`);
   };
   $('#bDel').onclick = () => {
     if (!confirm(`Eliminare "${it.title}"?`)) return;
-    data.items = data.items.filter((i) => i.id !== it.id); persist(); toast('Scheda eliminata'); go('/');
+    data.items = data.items.filter((i) => i.id !== it.id);
+    data.items.forEach((i) => { if (i.rel) i.rel = i.rel.filter((x) => x !== it.id); });
+    persist(); toast('Scheda eliminata'); go('/');
   };
   $('#quickLog').onsubmit = (e) => {
     e.preventDefault();
@@ -777,6 +809,11 @@ function renderEdit(id, presetCat) {
       <div class="rows" id="steps">${(it.steps || []).map(rowStep).join('')}</div>
       <button type="button" class="btn small" id="addStep">＋ Passaggio</button>
     </div>
+    <h3>🔗 Collegamenti con altre schede</h3>
+    <div class="relchips" id="rels">${(it.rel || []).map((id) => { const o = data.items.find((i) => i.id === id); return o ? `<span class="chip" data-relid="${esc(id)}">${esc(itemLabel(o))} <button type="button" class="x" data-rmrel aria-label="Rimuovi">✕</button></span>` : ''; }).join('')}</div>
+    <div class="relpick"><input id="relIn" list="relList" placeholder="Cerca una scheda da collegare…" autocomplete="off"><button type="button" class="btn small" id="addRel">＋ Collega</button>
+      <datalist id="relList">${data.items.filter((i) => i.id !== it.id).sort((a, b) => itemLabel(a).localeCompare(itemLabel(b))).map((i) => `<option value="${esc(itemLabel(i))}">`).join('')}</datalist></div>
+    <p class="hint">Il collegamento compare in entrambe le schede. Per il fornitore basta scegliere il nome nel campo "Fornitore".</p>
     <h3>🔗 Link</h3>
     <div class="rows" id="links">${linksOf(it).map(rowLink).join('')}</div>
     <button type="button" class="btn small" id="addLink">＋ Link</button>
@@ -800,6 +837,17 @@ function renderEdit(id, presetCat) {
   };
   $('#addSpec').onclick = () => { $('#specs').insertAdjacentHTML('beforeend', rowSpec()); wireRm(); };
   $('#addLog').onclick = () => { $('#logs').insertAdjacentHTML('beforeend', rowLog()); wireRm(); };
+  const wireRel = () => $('#app').querySelectorAll('[data-rmrel]').forEach((b) => b.onclick = () => b.parentElement.remove());
+  wireRel();
+  $('#addRel').onclick = () => {
+    const v = $('#relIn').value.trim();
+    const o = data.items.find((i) => i.id !== it.id && itemLabel(i) === v) || data.items.find((i) => i.id !== it.id && i.title.toLowerCase() === v.toLowerCase());
+    if (!o) return toast('Scegli una scheda dall\'elenco');
+    if ($(`#rels [data-relid="${o.id}"]`)) return;
+    $('#rels').insertAdjacentHTML('beforeend', `<span class="chip" data-relid="${esc(o.id)}">${esc(itemLabel(o))} <button type="button" class="x" data-rmrel aria-label="Rimuovi">✕</button></span>`);
+    $('#relIn').value = ''; wireRel();
+  };
+  $('#relIn').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('#addRel').click(); } });
   $('#addLink').onclick = () => { $('#links').insertAdjacentHTML('beforeend', rowLink()); wireRm(); };
   $('#addStep').onclick = () => { $('#steps').insertAdjacentHTML('beforeend', rowStep()); wireRm(); };
   $('#bCancel').onclick = () => go(isNew ? '/' : `/item/${it.id}`);
@@ -820,6 +868,7 @@ function renderEdit(id, presetCat) {
       notes: get('notes'), ...groups,
       links: [...$('#links').children].map((r) => ({ label: $('[data-lk]', r).value.trim(), url: $('[data-lu]', r).value.trim() })).filter((l) => l.url),
       steps: [...$('#steps').children].map((r) => $('[data-st]', r).value.trim()).filter(Boolean),
+      rel: [...$('#rels').children].map((c) => c.dataset.relid).filter(Boolean),
       tags: get('tags').split(',').map((t) => t.trim()).filter(Boolean),
       specs: [...$('#specs').children].map((r) => ({ k: $('[data-k]', r).value.trim(), v: $('[data-v]', r).value.trim() })).filter((s) => s.k || s.v),
       log: [...$('#logs').children].map((r) => ({ date: $('[data-d]', r).value, text: $('[data-t]', r).value.trim() })).filter((l) => l.text),
@@ -829,6 +878,7 @@ function renderEdit(id, presetCat) {
     delete it.link;
     if (!it.links.length) delete it.links;
     if (!it.steps.length) delete it.steps;
+    if (!it.rel.length) delete it.rel;
     if (isNew) data.items.push(it);
     persist(); toast('Salvato'); go(`/item/${it.id}`);
   };
@@ -950,6 +1000,7 @@ function renderSettings() {
 /* ---------- Avvio ---------- */
 async function init() {
   await loadData();
+  $('#btnBack').onclick = () => { if (history.length > 1 && location.hash && location.hash !== '#/') history.back(); else go('/'); };
   $('#btnHome').onclick = () => { ui.cat = 'tutto'; ui.q = ''; ui.room = 'tutte'; go('/'); route(); };
   $('#btnSettings').onclick = () => go('/settings');
   $('#btnAI').onclick = () => go('/ai');
