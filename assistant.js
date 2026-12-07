@@ -152,6 +152,8 @@ function search(q, limit = 8, pool = data.items) {
     });
     if (room && it.room === room) s += 3;
     if (hit === toks.length) s += 2;
+    if (s > 0 && (it.brand || it.model)) s += 0.5;
+    if (s > 0 && it.status === 'da-comprare') s -= 0.5;
     return { it, s };
   }).filter((r) => r.s > 0).sort((a, b) => b.s - a.s)
     .filter((r, _, arr) => r.s >= arr[0].s * 0.6).slice(0, limit).map((r) => r.it);
@@ -240,17 +242,150 @@ function parseDraft(text) {
   if (sup && !isContact && !knownRooms().some((r) => norm(r) === norm(sup))) draft.supplier = sup;
   return draft;
 }
+
+/* ---------- Modifiche guidate: modifica, elimina, duplica, promemoria ---------- */
+const MONTHS = ['gennaio','febbraio','marzo','aprile','maggio','giugno','luglio','agosto','settembre','ottobre','novembre','dicembre'];
+function isoOf(dt) { return new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 10); }
+function parseDate(text) {
+  const t = norm(text), now = new Date(); now.setHours(12, 0, 0, 0);
+  let m;
+  if ((m = t.match(/\b(\d{4})-(\d{2})-(\d{2})\b/))) return `${m[1]}-${m[2]}-${m[3]}`;
+  if ((m = t.match(/\b(\d{1,2})[/.-](\d{1,2})(?:[/.-](\d{2,4}))?\b/))) {
+    let y = m[3] ? Number(m[3].length === 2 ? '20' + m[3] : m[3]) : now.getFullYear();
+    const d = new Date(y, Number(m[2]) - 1, Number(m[1]), 12);
+    if (!m[3] && d < now) d.setFullYear(y + 1);
+    return isoOf(d);
+  }
+  if ((m = t.match(new RegExp(`\\b(\\d{1,2})\\s+(${MONTHS.join('|')})(?:\\s+(\\d{4}))?`)))) {
+    const d = new Date(m[3] ? Number(m[3]) : now.getFullYear(), MONTHS.indexOf(m[2]), Number(m[1]), 12);
+    if (!m[3] && d < now) d.setFullYear(d.getFullYear() + 1);
+    return isoOf(d);
+  }
+  if (/\bdopodomani\b/.test(t)) { now.setDate(now.getDate() + 2); return isoOf(now); }
+  if (/\bdomani\b/.test(t)) { now.setDate(now.getDate() + 1); return isoOf(now); }
+  if ((m = t.match(/\btra\s+(\d+|un|una|due|tre|sei)\s+(giorn|settiman|mes|ann)/))) {
+    const n = { un: 1, una: 1, due: 2, tre: 3, sei: 6 }[m[1]] || Number(m[1]);
+    if (m[2] === 'giorn') now.setDate(now.getDate() + n);
+    if (m[2] === 'settiman') now.setDate(now.getDate() + 7 * n);
+    if (m[2] === 'mes') now.setMonth(now.getMonth() + n);
+    if (m[2] === 'ann') now.setFullYear(now.getFullYear() + n);
+    return isoOf(now);
+  }
+  return '';
+}
+// campi modificabili a voce: parola → percorso
+const EDIT_FIELDS = [
+  [/\bstanz|\bposizion/, 'room', 'Stanza'], [/\bstat[oi]\b/, 'status', 'Stato'], [/\bfornitor|negozi/, 'supplier', 'Fornitore'],
+  [/\bprezz|cost/, 'price', 'Prezzo'], [/\bmarc/, 'brand', 'Marca'], [/\bmodell/, 'model', 'Modello'],
+  [/\bcodic|serial|matricol|\bs\.?n\b/, 'code', 'Codice / S.N.'], [/\bscadenz/, 'expiry', 'Scadenza'], [/\bnot[ae]\b/, 'notes', 'Note'],
+  [/\b(titol|nome)\b/, 'title', 'Titolo'], [/\bcategori/, 'cat', 'Categoria'], [/\battacc/, 'lamp.attacco', 'Attacco'],
+  [/\bpotenz|watt/, 'lamp.potenza', 'Potenza'], [/\bkelvin|temperatura colore/, 'lamp.kelvin', 'Temperatura colore'],
+  [/\blampadin/, 'lamp.attuale', 'Lampadina installata'], [/\bsostitut|ricambio led/, 'lamp.sostituzione', 'Sostituzione LED'],
+  [/\btelefon|numero|cell/, 'contact.telefono', 'Telefono'], [/\bemail|mail\b/, 'contact.email', 'Email'],
+  [/\bindirizz/, 'contact.indirizzo', 'Indirizzo'], [/\brevision|manutenz|prossim/, 'maint.prossima', 'Prossima revisione'],
+  [/\bapparecchi/, 'fixture.apparecchio', 'Apparecchio'], [/\bdata\b|install|acquist/, 'date', 'Data']
+];
+const STATUS_WORDS = [[/\bok\b|risolt|fatto|a posto|funzion/, 'ok'], [/da fare/, 'da-fare'], [/in prova/, 'in-prova'], [/in corso/, 'in-corso'],
+  [/da verificar|da controllar/, 'da-verificare'], [/da comprar|da acquistar/, 'da-comprare'], [/da render/, 'da-rendere'], [/guast|rott/, 'guasto'], [/dismess/, 'dismesso']];
+function pathGet(it, p) { return p.split('.').reduce((o, k) => (o ? o[k] : undefined), it); }
+function toCampi(path, value) {
+  const [a, b] = path.split('.');
+  return b ? { [a]: { [b]: value } } : { [a]: value };
+}
+function bestMatches(phrase, n = 3) {
+  // ordinamento per pertinenza (non alfabetico), con i filtri di stanza/tipo se presenti
+  const pi = parseIntent(phrase);
+  let pool = data.items;
+  if (pi.room) pool = pool.filter((i) => i.room === pi.room);
+  let res = search(phrase, n, pool);
+  if (!res.length) res = smartSearch(phrase, n).items.slice(0, n);
+  return res;
+}
+function findTarget(phrase, t) {
+  const deictic = /\b(quest[aoie]|quell[aoie]|su[aoie])\b/.test(norm(phrase || '')) || !tokensOf(phrase || '').length;
+  if (deictic && ui.lastItems && ui.lastItems.length) return { it: ui.lastItems[0], alt: ui.lastItems.slice(1, 3) };
+  const res = bestMatches(phrase || t, 3);
+  return res.length ? { it: res[0], alt: res.slice(1, 3) } : null;
+}
+const where = (it) => `«${it.title}»${it.room ? ' (' + it.room + ')' : ''}`;
+function guidedReply(text) {
+  const t = norm(text).replace(/[?!]+$/, '').trim();
+  // ELIMINA
+  if (/^(elimina|cancella|rimuovi|togli)\b|\b(puoi|vorrei|voglio|devi)\s+(eliminar|cancellar|rimuover)/.test(t)) {
+    const phrase = t.replace(/^.*?\b(elimina|cancella|rimuovi|togli|eliminare|cancellare|rimuovere)(l[oaie])?\b/, '').replace(/\b(la scheda|scheda|dal db|dal registro|dal database)\b/g, ' ');
+    const tg = findTarget(phrase, t);
+    if (!tg) return { text: 'Non ho capito quale scheda eliminare. Citami il nome e la stanza.' };
+    return { text: `Ho capito: vuoi eliminare la scheda ${where(tg.it)}.\nCosa succederà: la scheda viene cancellata e tolta dai collegamenti delle altre schede. Le foto e gli allegati restano nel repository GitHub.`,
+      action: { tipo: 'elimina', id: tg.it.id }, alt: tg.alt };
+  }
+  // DUPLICA ("ho un altro … uguale in cucina")
+  if (/\b(un altr[oa]|un'altra|un secondo|una seconda|uguale|identic|stesso modello|stessa)\b/.test(t) && /\b(aggiung|inseris|registr|ho|c'e|metti|crea|duplic|copia)/.test(t)) {
+    const pi = parseIntent(text);
+    const room = pi.room || findRoom(text);
+    const phrase = t.replace(/\b(ho|c'e|un altr[oa]|un'altra|un secondo|una seconda|uguale|identic[oa]|stesso modello|stessa|anche|puoi|aggiungerl[oa]|aggiungi|aggiungere|inseriscil[oa]|al db|al database|al registro|nel db|crea|duplica|copia|in|nel|nella)\b/g, ' ')
+      .replace(room ? new RegExp(norm(room), 'g') : /$^/, ' ');
+    let res = search(phrase, 5).filter((i) => !room || i.room !== room);
+    if (!res.length && ui.lastItems) res = ui.lastItems;
+    if (!res.length) return { text: 'Non ho capito di quale oggetto vuoi una copia. Dimmi il nome (es. "rilevatore gas") e la stanza.' };
+    const src = res[0];
+    return { text: `Ho capito: hai un secondo ${src.title.toLowerCase()} uguale a quello ${src.room ? 'in ' + src.room : 'già registrato'}${room ? ', installato in ' + room : ''}.\nCosa succederà: creo una nuova scheda copiando marca, modello e dati tecnici, con stanza ${room || 'da indicare'}. Numero di serie, date, interventi e foto restano vuoti e lo stato sarà "Da verificare".`,
+      action: { tipo: 'duplica', id: src.id, campi: { room: room || '' } }, alt: res.slice(1, 3) };
+  }
+  // PROMEMORIA
+  if (/\b(ricordami|promemoria|avvisami|ricordarmi)\b/.test(t)) {
+    const date = parseDate(text);
+    if (!date) return { text: 'Per il promemoria mi serve una data: per esempio "ricordami di controllare il filtro il 15/01" oppure "tra 3 mesi".' };
+    const what = text.replace(/^.*?\b(ricordami|promemoria|avvisami|ricordarmi)\b\s*(di|che|per)?\s*/i, '')
+      .replace(/\b(il|entro il|per il)?\s*\d{1,2}[/.-]\d{1,2}([/.-]\d{2,4})?\b|\btra\s+\S+\s+\S+|\bdomani\b|\bdopodomani\b/gi, '').trim() || 'Promemoria';
+    const tg = bestMatches(what, 1)[0];
+    if (tg && tokensOf(what).some((w) => norm(tg.title).includes(w.slice(0, -1)))) {
+      return { text: `Ho capito: promemoria sulla scheda ${where(tg)} per il ${fmtDate(date)}: "${what}".\nCosa succederà: imposto la prossima revisione al ${fmtDate(date)}; comparirà nella 🔔 e nelle email.`,
+        action: { tipo: 'modifica', id: tg.id, campi: { maint: { prossima: date, note: what } } } };
+    }
+    return { text: `Ho capito: promemoria "${what}" per il ${fmtDate(date)}.\nCosa succederà: creo una nota con questa scadenza; comparirà nella 🔔 e nelle email.`,
+      action: { tipo: 'nuova', scheda: { title: what.charAt(0).toUpperCase() + what.slice(1), cat: 'note', status: 'da-fare', maint: { prossima: date } } } };
+  }
+  // MODIFICA: "cambia/imposta <campo> di <oggetto> a/in <valore>" · "sposta <oggetto> in <stanza>"
+  if (/^(cambia|modifica|imposta|aggiorna|metti|sposta|correggi|setta|segna)\b/.test(t)) {
+    let path, label, value, phrase;
+    let m;
+    if ((m = t.match(/^sposta\s+(.+?)\s+(?:in|nel|nella|nello)\s+(.+)$/))) {
+      path = 'room'; label = 'Stanza'; phrase = m[1];
+      value = knownRooms().find((r) => norm(r) === m[2].trim()) || m[2].trim().replace(/^\w/, (c) => c.toUpperCase());
+    } else if ((m = t.match(/^segna\s+(.+?)\s+come\s+(.+)$/))) {
+      path = 'status'; label = 'Stato'; phrase = m[1]; value = m[2];
+    } else if ((m = text.trim().match(/^\S+\s+(?:il |lo |la |l'|i |gli |le )?(.+?)\s+(?:del|dello|della|dell'|dei|delle|di|al|alla|allo|per|su)\s+(.+?)\s+(?:a|in|con|come|=|:)\s+(.+)$/i))) {
+      const f = EDIT_FIELDS.find(([re]) => re.test(norm(m[1])));
+      if (f) { path = f[1]; label = f[2]; phrase = m[2]; value = m[3].trim(); }
+    }
+    if (!path) return { text: 'Non ho capito cosa modificare. Esempi:\n• cambia la stanza della vetrina in Salone\n• imposta il fornitore del rilevatore cucina a Coppola Vincenzo srl\n• segna la piantana dello studio come ok\n• sposta le luci di Natale in Salone' };
+    const tg = findTarget(phrase, t);
+    if (!tg) return { text: `Non ho trovato la scheda "${phrase}".` };
+    if (path === 'status') { const sw = STATUS_WORDS.find(([re]) => re.test(norm(value))); if (!sw) return { text: 'Stati possibili: ok, da fare, in prova, in corso, da verificare, da comprare, da rendere, guasto, dismesso.' }; value = sw[1]; }
+    if (/date|expiry|prossima/.test(path)) { const dt = parseDate(value); if (!dt) return { text: 'Non ho capito la data: usa per esempio 15/01/2027.' }; value = dt; }
+    if (path === 'cat') { const c = CATS.find((x) => norm(x.label).includes(norm(value)) || x.id === norm(value)); if (!c) return { text: 'Categoria non riconosciuta.' }; value = c.id; }
+    const old = pathGet(tg.it, path);
+    if (old && norm(String(old)) === norm(String(value))) return { text: `Nella scheda ${where(tg.it)} ${label} è già "${value}": non c'è niente da cambiare.`, items: [tg.it] };
+    const show = (v) => path === 'status' ? (statusOf(v) || {}).label || v : /date|expiry|prossima/.test(path) ? fmtDate(v) : path === 'cat' ? catOf(v).label : v;
+    return { text: `Ho capito: nella scheda ${where(tg.it)} imposto ${label} = "${show(value)}"${old ? ` (adesso è "${show(old)}")` : ''}.\nCosa succederà: modifico solo questo campo.`,
+      action: { tipo: 'modifica', id: tg.it.id, campi: toCampi(path, value) }, alt: tg.alt };
+  }
+  return null;
+}
+
 function localReply(text) {
+  const g = guidedReply(text);
+  if (g) return g;
   const t = norm(text);
-  if (/^(aggiungi|registra|inserisci|crea|salva|nuova|nuovo|memorizza)\b/.test(t)) {
-    const draft = parseDraft(text);
-    return { text: 'Ho preparato questa scheda. Controllala e salvala, oppure aprila per completarla.', action: { tipo: 'nuova', scheda: draft } };
+  if (/^(aggiungi|registra|inserisci|crea|salva|nuova|nuovo|memorizza)\b|\b(puoi|vorrei|voglio)\s+(aggiunger|inserir|registrar|salvar)/.test(t)) {
+    const draft = parseDraft(text.replace(/^.*?\b(puoi|vorrei|voglio)\s+(aggiunger\w*|inserir\w*|registrar\w*|salvar\w*)\s*/i, 'aggiungi '));
+    return { text: `Ho capito: creo una nuova scheda «${draft.title}» in ${catOf(draft.cat).label}${draft.room ? ' (' + draft.room + ')' : ''}.\nCosa succederà: la scheda viene aggiunta con i dati qui sotto; puoi anche aprirla per completarla.`, action: { tipo: 'nuova', scheda: draft } };
   }
   if (/(intervento|ho (cambiato|sostituito|riparato|pulito|installato|montato|messo|tolto|aggiustato|controllato|verificato)|oggi ho|ieri ho|cambiat[ao] |sostituit[ao] )/.test(t)) {
     const res = smartSearch(text, 3).items.slice(0, 3);
     if (!res.length) return { text: 'Non ho capito a quale scheda si riferisce l\'intervento. Prova a citare la stanza o il nome della luce/apparecchio.' };
     const date = /\bieri\b/.test(t) ? new Date(Date.now() - 864e5).toISOString().slice(0, 10) : today();
-    return { text: `Registro l'intervento su "${res[0].title}"${res[0].room ? ' (' + res[0].room + ')' : ''}?`, action: { tipo: 'intervento', id: res[0].id, testo: text.trim(), data: date }, alt: res.slice(1) };
+    return { text: `Ho capito: registro un intervento sulla scheda ${where(res[0])} con data ${fmtDate(date)}.\nCosa succederà: viene aggiunto allo storico interventi.`, action: { tipo: 'intervento', id: res[0].id, testo: text.trim(), data: date }, alt: res.slice(1) };
   }
   const deictic = /\b(quest[aoie]|quell[aoie]|su[aoie]|stess[ao]|lei|lui|ce l'?ha)\b/.test(t) || /^(e|ed|ma|invece)\b/.test(t);
   const clarify = /\b(intendi|significa|vuol dire|perche|cioe|spiega)/.test(t);
@@ -337,6 +472,9 @@ Se l'utente chiede di AGGIUNGERE, REGISTRARE o MODIFICARE qualcosa, scrivi una f
 <azione>{"tipo":"nuova","scheda":{"title":"...","cat":"...","room":"...","brand":"...","model":"...","notes":"...","fixture":{"apparecchio":"..."},"lamp":{"attuale":"...","attacco":"...","potenza":"...","kelvin":"...","fornitore":"...","prezzo":"..."},"dimmer":{"modulo":"..."},"ctrl":{"nomeCrestron":"...","joinAp2":"..."},"maint":{"prossima":"AAAA-MM-GG","frequenza":"..."},"contact":{"telefono":"...","email":"...","fornisce":"es. elettricista","indirizzo":"..."}}}</azione>
 <azione>{"tipo":"intervento","id":"ID_SCHEDA","testo":"cosa è stato fatto","data":"AAAA-MM-GG"}</azione>
 <azione>{"tipo":"modifica","id":"ID_SCHEDA","campi":{"room":"...","lamp":{"attacco":"..."}}}</azione>
+<azione>{"tipo":"elimina","id":"ID_SCHEDA"}</azione>
+<azione>{"tipo":"duplica","id":"ID_SCHEDA","campi":{"room":"..."}}</azione>
+Prima dell'azione spiega in una frase cosa hai capito e cosa succederà.
 Includi solo i campi che conosci. Oggi è ${today()}. Non dire che hai salvato: l'utente conferma con un pulsante.
 
 SCHEDE PERTINENTI:
@@ -390,6 +528,21 @@ function applyAction(a) {
   }
   const it = data.items.find((i) => i.id === a.id);
   if (!it) { toast('Scheda non trovata'); return null; }
+  if (a.tipo === 'elimina') {
+    data.items = data.items.filter((i) => i.id !== it.id);
+    data.items.forEach((i) => { if (i.rel) i.rel = i.rel.filter((x) => x !== it.id); });
+    persist(); return { ...it, deleted: true };
+  }
+  if (a.tipo === 'duplica') {
+    const c = JSON.parse(JSON.stringify(it));
+    Object.assign(c, { id: uid(), code: '', date: '', expiry: '', log: [], photos: [], files: [], status: 'da-verificare', updated: now,
+      notes: `Stesso modello di ${it.title}${it.room ? ' (' + it.room + ')' : ''}: verificare numero di serie e date.` + (it.notes ? '\n' + it.notes : '') });
+    delete c.maint; delete c.rel;
+    const room = (a.campi && a.campi.room) || '';
+    c.room = room; if (room && !c.title.toLowerCase().includes(room.toLowerCase())) c.title = `${it.title} (${room.toLowerCase()})`;
+    c.rel = [it.id];
+    data.items.push(c); persist(); return c;
+  }
   if (a.tipo === 'intervento') {
     (it.log = it.log || []).push({ date: /^\d{4}-\d{2}-\d{2}$/.test(a.data || '') ? a.data : today(), text: String(a.testo || '').slice(0, 1000) });
   } else if (a.tipo === 'modifica') {
@@ -409,9 +562,14 @@ function actionPreview(a) {
   }
   const it = data.items.find((i) => i.id === a.id);
   const name = it ? `${esc(it.title)}${it.room ? ' · ' + esc(it.room) : ''}` : esc(a.id);
+  if (a.tipo === 'elimina') return `<b>🗑 Elimina ${name}</b>`;
+  if (a.tipo === 'duplica') return `<b>⧉ Copia di ${name}</b>${kvHtml([['Nuova stanza', (a.campi && a.campi.room) || '—']])}`;
   if (a.tipo === 'intervento') return `<b>🛠 Intervento su ${name}</b>${kvHtml([['Data', fmtDate(a.data || today())], ['Testo', a.testo]])}`;
   const s = sanitize(a.campi || {});
-  const rows = Object.entries(s).flatMap(([k, v]) => typeof v === 'object' ? Object.entries(v).map(([kk, vv]) => [`${k}.${kk}`, vv]) : [[k, v]]);
+  const TOPL = { title: 'Titolo', cat: 'Categoria', room: 'Stanza', brand: 'Marca', model: 'Modello', code: 'Codice / S.N.', status: 'Stato', date: 'Data', expiry: 'Scadenza', supplier: 'Fornitore', price: 'Prezzo', notes: 'Note' };
+  const fmt = (k, v) => k === 'status' ? (statusOf(v) || {}).label || v : k === 'cat' ? catOf(v).label : /^\d{4}-\d{2}-\d{2}$/.test(v) ? fmtDate(v) : v;
+  const rows = Object.entries(s).flatMap(([k, v]) => typeof v === 'object'
+    ? Object.entries(v).map(([kk, vv]) => [fieldLabel(k, kk), fmt(kk, vv)]) : [[TOPL[k] || k, fmt(k, v)]]);
   return `<b>✏️ Modifica ${name}</b>${kvHtml(rows)}`;
 }
 
@@ -425,7 +583,7 @@ function msgHtml(m, i) {
   });
   if (m.action && !m.done) {
     h += `<div class="maction">${actionPreview(m.action)}<div class="actions">
-      <button class="btn primary small" data-apply="${i}">✔ Salva</button>
+      <button class="btn primary small" data-apply="${i}">✔ Conferma</button>
       ${m.action.tipo === 'nuova' ? `<button class="btn small" data-editdraft="${i}">✏️ Apri e completa</button>` : ''}
       <button class="btn small" data-cancel="${i}">Annulla</button></div>
       ${(m.alt || []).length ? `<div class="hint" style="margin-top:6px">Oppure su: ${m.alt.map((a) => `<button class="chip" data-alt="${i}" data-altid="${esc(a.id)}">${esc(a.title)}${a.room ? ' · ' + esc(a.room) : ''}</button>`).join(' ')}</div>` : ''}
@@ -468,7 +626,10 @@ function renderAssistant() {
   $('#app').querySelectorAll('[data-open]').forEach((b) => b.onclick = () => go(`/item/${b.dataset.open}`));
   $('#app').querySelectorAll('[data-apply]').forEach((b) => b.onclick = () => {
     const m = ui.chat[b.dataset.apply]; const it = applyAction(m.action);
-    if (it) { m.done = m.action.tipo === 'nuova' ? `✔ Scheda "${it.title}" creata.` : `✔ Salvato su "${it.title}".`; m.items = [it]; m.query = ''; }
+    if (it) {
+      m.done = it.deleted ? `✔ Scheda "${it.title}" eliminata.` : ['nuova', 'duplica'].includes(m.action.tipo) ? `✔ Scheda "${it.title}" creata.` : `✔ Salvato su "${it.title}".`;
+      m.items = it.deleted ? [] : [it]; m.query = ''; if (!it.deleted) ui.lastItems = [it];
+    }
     renderAssistant();
   });
   $('#app').querySelectorAll('[data-editdraft]').forEach((b) => b.onclick = () => {
@@ -485,7 +646,8 @@ async function sendChat(text) {
   ui.chat = ui.chat || [];
   const remember = () => { const last = ui.chat[ui.chat.length - 1]; if (last && last.items && last.items.length) ui.lastItems = last.items; };
   ui.chat.push({ role: 'user', text });
-  if (!ai.engine) { ui.chat.push({ role: 'bot', ...localReply(text) }); remember(); renderAssistant(); return; }
+  const guided = guidedReply(text);
+  if (!ai.engine || guided) { ui.chat.push({ role: 'bot', ...(guided || localReply(text)) }); remember(); renderAssistant(); return; }
   ai.busy = true;
   const m = { role: 'bot', text: '…' };
   ui.chat.push(m); renderAssistant();

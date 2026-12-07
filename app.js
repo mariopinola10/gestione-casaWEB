@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.6.0';
+const APP_VERSION = '1.7.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -176,6 +176,7 @@ function persist(markDirty = true) {
   safeSet(LS_DATA, data);
   if (markDirty) { meta.dirty = true; safeSet(LS_META, meta); }
   updateSyncBadge();
+  updateBell();
   if (markDirty && cfg.autoSync && ghConfigured()) {
     clearTimeout(persist._t);
     persist._t = setTimeout(() => ghPush(true), 1500);
@@ -235,6 +236,7 @@ async function ghPull(force = false) {
     meta = { sha: remote.sha, dirty: false, lastSync: new Date().toISOString() };
     safeSet(LS_DATA, data); safeSet(LS_META, meta);
     toast(`Scaricate ${data.items.length} schede da GitHub`);
+    updateBell();
     route();
   } catch (e) { toast(e.message); }
   updateSyncBadge();
@@ -431,6 +433,60 @@ function openViewer(it, idx) {
 }
 function closeViewer() { const v = $('#viewer'); if (v) v.remove(); }
 
+/* ---------- Notifiche ---------- */
+const LS_SEEN = 'casa.notif.v1';
+function notifications() {
+  const out = [];
+  data.items.forEach((it) => {
+    const nd = nextDate(it);
+    const d = daysTo(nd);
+    const what = (it.maint && it.maint.prossima === nd && (it.maint.note || it.maint.frequenza)) || (it.expiry === nd ? 'Scadenza' : 'Revisione');
+    if (d !== null && d < 0) out.push({ it, key: `${it.id}|${nd}`, level: 'danger', group: 'Scadute', text: `${what} · scaduta il ${fmtDate(nd)}`, d });
+    else if (d !== null && d <= 30) out.push({ it, key: `${it.id}|${nd}`, level: 'warn', group: 'Entro 30 giorni', text: `${what} · ${d === 0 ? 'oggi' : d === 1 ? 'domani' : 'tra ' + d + ' giorni'} (${fmtDate(nd)})`, d });
+    if (it.status === 'guasto') out.push({ it, key: `${it.id}|guasto`, level: 'danger', group: 'Guasti', text: 'Segnato come guasto', d: -999 });
+  });
+  return out.sort((a, b) => a.d - b.d);
+}
+function unseenCount() {
+  const seen = safeGet(LS_SEEN, {});
+  return notifications().filter((n) => !seen[n.key]).length;
+}
+function updateBell() {
+  const n = unseenCount();
+  const b = $('#bellCount');
+  if (b) { b.textContent = n > 9 ? '9+' : String(n); b.hidden = !n; }
+}
+function renderNotifications() {
+  $('#pageTitle').textContent = '🔔 Notifiche';
+  const list = notifications();
+  const todo = data.items.filter((i) => OPEN_STATUSES.includes(i.status) && i.status !== 'guasto');
+  const groups = ['Scadute', 'Guasti', 'Entro 30 giorni'];
+  const seen = safeGet(LS_SEEN, {});
+  $('#app').innerHTML = `
+    ${groups.map((g) => { const l = list.filter((n) => n.group === g); return l.length ? `<h2 class="sect">${g}</h2><div class="tiles items">${l.map((n) => `<div class="card itile notif ${n.level} ${seen[n.key] ? '' : 'new'}" data-id="${esc(n.it.id)}"><span class="ti">${catOf(n.it.cat).icon}</span><span class="tt"><b>${esc(n.it.title)}</b><small>${esc(n.text)}${n.it.room ? ' · ' + esc(n.it.room) : ''}</small></span><span class="tb"></span></div>`).join('')}</div>` : ''; }).join('')}
+    ${list.length ? '' : '<div class="empty">Nessuna scadenza nei prossimi 30 giorni. 🎉</div>'}
+    <h2 class="sect">Da fare (${todo.length})</h2>
+    <div class="tiles items">${todo.map((i) => tileHtml(i)).join('') || '<div class="hint">Niente da fare.</div>'}</div>
+    <p class="hint" style="margin-top:14px">Le scadenze vengono dai campi "Scadenza" e "Prossima revisione". Puoi crearle anche dall'assistente: "ricordami di … il 15/01".</p>`;
+  $('#app').querySelectorAll('.card').forEach((c) => c.onclick = () => go(`/item/${c.dataset.id}`));
+  // segna come viste
+  list.forEach((n) => { seen[n.key] = today(); });
+  safeSet(LS_SEEN, seen); updateBell();
+}
+async function deviceNotify() {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted' || !cfg.deviceNotif) return;
+    const last = safeGet('casa.notif.last', '');
+    const list = notifications();
+    if (!list.length || last === today()) return;
+    const reg = await navigator.serviceWorker.getRegistration();
+    const body = list.slice(0, 4).map((n) => `• ${n.it.title}: ${n.text}`).join('\n') + (list.length > 4 ? `\n…e altre ${list.length - 4}` : '');
+    const opts = { body, icon: 'icons/icon-192.png', badge: 'icons/icon-192.png', tag: 'casa-promemoria', data: { url: location.href.split('#')[0] + '#/notifiche' } };
+    if (reg) await reg.showNotification(`Casa: ${list.length} promemoria`, opts); else new Notification(`Casa: ${list.length} promemoria`, opts);
+    safeSet('casa.notif.last', today());
+  } catch { /* le notifiche sono facoltative */ }
+}
+
 /* ---------- Routing ---------- */
 function go(hash) { location.hash = hash; }
 function route() {
@@ -451,6 +507,7 @@ function route() {
   if (view === 'scadenze') return renderDeadlines();
   if (view === 'settings') return renderSettings();
   if (view === 'ai') return renderAssistant();
+  if (view === 'notifiche') return renderNotifications();
   renderList();
 }
 
@@ -923,6 +980,11 @@ function renderSettings() {
     </form>
   </div>
   <div class="panel">
+    <h2>🔔 Notifiche</h2>
+    <label class="hint" style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="devNotif" ${cfg.deviceNotif ? 'checked' : ''} style="width:auto"> Avvisi sul dispositivo all'apertura dell'app (una volta al giorno)</label>
+    <p class="hint">Le <b>email</b> arrivano da GitHub: nel repository dati c'è un'automazione giornaliera che apre una "issue" con i promemoria, e GitHub te la invia per email. Vedi il README.</p>
+  </div>
+  <div class="panel">
     <h2>Case</h2>
     <form id="fh">
       <div class="field"><label>Nomi delle case, separati da virgola</label><input name="houses" value="${esc(data.houses.join(', '))}"></div>
@@ -940,6 +1002,14 @@ function renderSettings() {
   </div>
   <div class="actions"><button class="btn" id="bBack">← Indietro</button></div>`;
 
+  $('#devNotif').onchange = async (e) => {
+    if (e.target.checked) {
+      if (!('Notification' in window)) { toast('Questo browser non supporta le notifiche'); e.target.checked = false; return; }
+      const p = await Notification.requestPermission();
+      if (p !== 'granted') { toast('Permesso negato: attivalo dalle impostazioni del browser'); e.target.checked = false; return; }
+      cfg.deviceNotif = true; safeSet(LS_CFG, cfg); safeSet('casa.notif.last', ''); deviceNotify(); toast('Avvisi attivati');
+    } else { cfg.deviceNotif = false; safeSet(LS_CFG, cfg); }
+  };
   $('#fh').onsubmit = (e) => {
     e.preventDefault();
     const next = new FormData(e.target).get('houses').toString().split(',').map((h) => h.trim()).filter(Boolean);
@@ -1008,6 +1078,9 @@ async function init() {
   window.addEventListener('hashchange', route);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeViewer(); });
   $('#appVer').textContent = 'v' + APP_VERSION;
+  $('#btnBell').onclick = () => go('/notifiche');
+  updateBell();
+  setTimeout(deviceNotify, 2500);
   updateSyncBadge();
   route();
   if (ghConfigured() && !meta.dirty) ghPull(true);

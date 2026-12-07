@@ -1,6 +1,6 @@
 // Service worker: cache dell'app per uso offline.
 // Aumenta CACHE quando pubblichi una nuova versione.
-const CACHE = 'casa-v1.6.0';
+const CACHE = 'casa-v1.7.0';
 const ASSETS = [
   './',
   './index.html',
@@ -39,4 +39,14 @@ self.addEventListener('fetch', (e) => {
       })
       .catch(() => caches.match(e.request).then((r) => r || caches.match('./index.html')))
   );
+});
+
+// Tocco su una notifica: apre l'app sulla pagina notifiche
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const url = (e.notification.data && e.notification.data.url) || './#/notifiche';
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((cs) => {
+    for (const c of cs) { if ('focus' in c) { c.navigate(url); return c.focus(); } }
+    return self.clients.openWindow(url);
+  }));
 });
