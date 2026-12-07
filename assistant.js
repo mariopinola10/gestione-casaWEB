@@ -1,0 +1,378 @@
+/* Casa – Assistente
+ * Due motori, entrambi sul dispositivo (nessun dato esce dal telefono):
+ *  1. Ricerca locale (sempre disponibile, istantanea): trova schede e capisce
+ *     comandi semplici come "aggiungi…" e "ho sostituito…".
+ *  2. AI offline (opzionale): un piccolo modello linguistico eseguito nel browser
+ *     con WebLLM/WebGPU. Si scarica una volta (0,4–2 GB) e poi funziona senza rete.
+ * Ogni modifica proposta va confermata prima del salvataggio.
+ */
+'use strict';
+
+const AI_MODELS = [
+  { id: 'Qwen2.5-1.5B-Instruct', label: 'Qwen 2.5 1.5B · circa 1 GB · consigliato', size: '1 GB' },
+  { id: 'Qwen2.5-0.5B-Instruct', label: 'Qwen 2.5 0.5B · circa 0,4 GB · veloce, meno preciso', size: '0,4 GB' },
+  { id: 'Qwen2.5-3B-Instruct', label: 'Qwen 2.5 3B · circa 2 GB · più preciso, per PC', size: '2 GB' }
+];
+const STOP = new Set(('il lo la i gli le un uno una di a da in con su per tra fra e o ed che cosa quale quali come dove quanto quanti ' +
+  'quando mi ti si ci vi del dello della dei degli delle nel nello nella nei negli nelle al allo alla ai agli alle dal dalla ' +
+  'sul sulla è e\' ho hai ha abbiamo sono c\'è ce c dimmi mostra trova cerca qual qualè sai sapere avere casa mio mia miei ' +
+  'mie questo questa quel quella ne non anche poi per favore grazie').split(' '));
+const FIELD_HINTS = [
+  [/\b(ap2|eisc)\b/, ['ctrl.joinAp2']],
+  [/\bxml\b/, ['ctrl.joinXml']],
+  [/\bcip\b/, ['ctrl.joinCmd', 'ctrl.joinFb']],
+  [/\bjoin\b(?!.*\b(ap2|eisc|xml|cip)\b)/, ['ctrl']],
+  [/attacc|zoccol/, ['lamp.attacco']],
+  [/lampad|lampadin|neon|tubo|led\b/, ['lamp.attuale', 'lamp.sostituzione', 'lamp.attacco']],
+  [/potenz|watt|\bw\b/, ['lamp.potenza']],
+  [/kelvin|colore|temperatura/, ['lamp.kelvin']],
+  [/lungh|misur|dimension|mm\b/, ['lamp.dimensioni']],
+  [/dimmer|dimmerabil/, ['dimmer', 'lamp.dimmerabile']],
+  [/apparecchi|corpo|corpi/, ['fixture']],
+  [/nome crestron|crestron/, ['ctrl.nomeCrestron']],
+  [/revision|manutenz/, ['maint']],
+  [/scort|riserva/, ['lamp.scorte', 'spare']],
+  [/sostitu|ricambi|led\b/, ['lamp.sostituzione']],
+  [/script|bridge/, ['ctrl.script']],
+  [/entit|home assistant/, ['ctrl.haEntity']],
+  [/fornitor|negozi|comprat|acquist/, ['supplier', 'price']],
+  [/prezz|cost|pagat/, ['price']],
+  [/scadenz|scade/, ['expiry', 'maint.prossima']],
+  [/modell|marca/, ['brand', 'model']],
+  [/codic|serial|matricol/, ['code']],
+  [/stanza|dove|posizion/, ['room']],
+  [/intervent|quando|storic|ultim/, ['log']]
+];
+const CAT_HINTS = [
+  [/lampad|luce|luci|faretto|faretti|piantana|applique|neon|led\b|tubo|plafonier/, 'illuminazione'],
+  [/frigo|lavastovigl|lavatric|asciugatric|forno|piano cottura|microonde|cappa|aspirapolver/, 'elettrodomestici'],
+  [/fornitor|negozio|idraulico|elettricista|tecnico|ditta/, 'fornitori'],
+  [/ricambi|comprat|acquist|ordinat|pezzo|filtro|batteri/, 'ricambi'],
+  [/persiana|tapparella|scena|crestron|home assistant|termostato|sensore/, 'domotica'],
+  [/rilevator|allarme|estintore|antifurto|fumo/, 'sicurezza'],
+  [/caldaia|termocamino|contatore|quadro|presa|prese|impianto|tubo|rubinetto|scarico/, 'impianti'],
+  [/attrezz|cacciavite|trapano|tester|cercafase/, 'strumenti']
+];
+
+const ai = { engine: null, loading: false, progress: '', model: null, busy: false };
+
+/* ---------- Utilità testo ---------- */
+const norm = (s) => String(s ?? '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+const tokensOf = (q) => norm(q).replace(/[^a-z0-9.,x ]+/g, ' ').split(/\s+/).map((t) => t.replace(/[.,]+$/, ''))
+  .filter((t) => t && (t.length > 1 || /\d/.test(t)) && !STOP.has(t));
+function getPath(it, path) { return path.split('.').reduce((o, k) => (o ? o[k] : undefined), it); }
+function itemHay(it) {
+  return norm([it.title, it.room, catOf(it.cat).label, it.brand, it.model, it.code, it.supplier, it.notes,
+    ...(it.tags || []), groupText(it), ...(it.specs || []).map((s) => `${s.k} ${s.v}`), ...(it.log || []).map((l) => l.text)].join(' '));
+}
+function knownRooms() {
+  const base = ['Salone', 'Cucina', 'Studio', 'Camera padronale', 'Bagno padronale', 'Bagno cucina', 'Camera governante', 'Terrazzo', 'Balcone', 'Ingresso', 'Corridoio', 'Garage', 'Cantina'];
+  return [...new Set([...data.items.map((i) => i.room).filter(Boolean), ...base])];
+}
+function findRoom(text) {
+  const t = norm(text);
+  const rooms = knownRooms().sort((a, b) => b.length - a.length);
+  const used = [...new Set(data.items.map((i) => i.room).filter(Boolean))].sort((a, b) => b.length - a.length);
+  const exact = used.find((r) => t.includes(norm(r))) || rooms.find((r) => t.includes(norm(r)));
+  if (exact) return exact;
+  if (/\bcamera\b/.test(t)) return rooms.find((r) => norm(r).startsWith('camera')) || 'Camera';
+  if (/\bbagno\b/.test(t)) return rooms.find((r) => norm(r).startsWith('bagno')) || 'Bagno';
+  return '';
+}
+
+/* ---------- Ricerca ---------- */
+function search(q, limit = 8) {
+  const toks = tokensOf(q);
+  if (!toks.length) return [];
+  const room = findRoom(q);
+  return data.items.map((it) => {
+    const hay = itemHay(it), title = norm(it.title), rn = norm(it.room);
+    let s = 0, hit = 0;
+    toks.forEach((t) => {
+      const stem = t.length > 4 ? t.slice(0, -1) : t;
+      if (title.includes(stem)) { s += 4; hit++; } else if (rn.includes(stem)) { s += 3; hit++; } else if (hay.includes(stem)) { s += 1; hit++; }
+    });
+    if (room && it.room === room) s += 3;
+    if (hit === toks.length) s += 2;
+    return { it, s };
+  }).filter((r) => r.s > 0).sort((a, b) => b.s - a.s)
+    .filter((r, _, arr) => r.s >= arr[0].s * 0.6).slice(0, limit).map((r) => r.it);
+}
+function relevantFields(q, it) {
+  const t = norm(q);
+  const paths = new Set();
+  FIELD_HINTS.forEach(([re, ps]) => { if (re.test(t)) ps.forEach((p) => paths.add(p)); });
+  const out = [];
+  const label = (p) => {
+    const [g, k] = p.split('.');
+    if (k && GROUPS[g]) return (GROUPS[g].fields.find((f) => f[0] === k) || [k, k])[1];
+    return { supplier: 'Fornitore', price: 'Prezzo', expiry: 'Scadenza', brand: 'Marca', model: 'Modello', code: 'Codice', room: 'Stanza' }[p] || p;
+  };
+  paths.forEach((p) => {
+    if (p === 'log') { const l = (it.log || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''))[0]; if (l) out.push(['Ultimo intervento', `${fmtDate(l.date)} ${l.text}`]); return; }
+    if (GROUPS[p]) { Object.entries(it[p] || {}).forEach(([k, v]) => out.push([label(`${p}.${k}`), (GROUPS[p].fields.find((f) => f[0] === k) || [])[3] === 'date' ? fmtDate(v) : v])); return; }
+    const v = getPath(it, p); if (v) out.push([label(p), /expiry|prossima/.test(p) ? fmtDate(v) : v]);
+  });
+  if (!out.length) {
+    [['Stanza', it.room], ['Modello', [it.brand, it.model].filter(Boolean).join(' ')], ['Lampada', it.lamp && (it.lamp.attuale || it.lamp.attacco)],
+      ['Join', it.ctrl && [it.ctrl.joinCmd, it.ctrl.joinXml, it.ctrl.joinAp2].filter(Boolean).join(' | ')], ['Stato', (statusOf(it.status) || {}).label]]
+      .forEach(([k, v]) => { if (v) out.push([k, v]); });
+  }
+  return out.slice(0, 6);
+}
+
+/* ---------- Comandi rapidi (senza AI) ---------- */
+function guessCat(text) { const t = norm(text); const h = CAT_HINTS.find(([re]) => re.test(t)); return h ? h[1] : 'note'; }
+function parseDraft(text) {
+  const t = text.trim();
+  const room = findRoom(t);
+  const lamp = {}, ctrl = {};
+  const m = (re) => (t.match(re) || [])[1];
+  const att = m(/\b(E27|E14|GU10|GU5[.,]3|MR16|R7s|2G11|G5|G9|G4|G24q?(?:-\d)?|GX24q(?:-\d)?|G13|T5|T8)\b/i); if (att) lamp.attacco = att.toUpperCase().replace(',', '.');
+  const w = m(/(\d+(?:[.,]\d+)?)\s?(?:w|watt)\b/i); if (w) lamp.potenza = `${w} W`;
+  const k = m(/(\d{4})\s?k\b/i); if (k) lamp.kelvin = `${k} K`;
+  const mm = m(/(\d{2,4})\s?mm\b/i); if (mm) lamp.dimensioni = `${mm} mm`;
+  const q = m(/(\d+)\s?(?:pezzi|pz|lampadine|faretti)\b/i); if (q) lamp.qta = q;
+  if (/\bdimmerabil/i.test(t)) lamp.dimmerabile = /non dimmerabil/i.test(t) ? 'no' : 'sì';
+  const joins = t.match(/\b0x[0-9a-f]{1,2}\b/gi); if (joins) ctrl.joinAp2 = joins.join(' · ');
+  const price = m(/(\d+(?:[.,]\d{1,2})?)\s?(?:€|euro)/i);
+  const sup = m(/\b(?:da|presso|su)\s+([A-Z][\w'&.-]*(?:\s+[A-Z][\w'&.-]*)*)/);
+  let title = t.replace(/^(aggiungi|registra|inserisci|crea|salva|nuova scheda|nuovo|nuova)\s+(?:(?:una|un|uno|la|il|lo)\s+|l'\s*)?(?:scheda\s+)?:?\s*/i, '')
+    .replace(/\s+(in|nel|nella|nello|del|della|dello|al|alla)\s+(salone|cucina|studio|camera[\w ]*|bagno[\w ]*|terrazzo|balcone|ingresso|corridoio)\b.*$/i, '')
+    .split(/[,.;]/)[0].trim();
+  if (!title) title = 'Nuova scheda';
+  title = title.charAt(0).toUpperCase() + title.slice(1);
+  const draft = { title: title.slice(0, 80), cat: guessCat(t), room, notes: t };
+  if (Object.keys(lamp).length) draft.lamp = lamp;
+  if (Object.keys(ctrl).length) draft.ctrl = ctrl;
+  if (price) draft.price = `${price} €`;
+  if (sup && !knownRooms().some((r) => norm(r) === norm(sup))) draft.supplier = sup;
+  return draft;
+}
+function localReply(text) {
+  const t = norm(text);
+  if (/^(aggiungi|registra|inserisci|crea|salva|nuova|nuovo)\b/.test(t)) {
+    const draft = parseDraft(text);
+    return { text: 'Ho preparato questa scheda. Controllala e salvala, oppure aprila per completarla.', action: { tipo: 'nuova', scheda: draft } };
+  }
+  if (/(intervento|ho (cambiato|sostituito|riparato|pulito|installato|montato|messo|tolto|aggiustato|controllato|verificato)|oggi ho|ieri ho|cambiat[ao] |sostituit[ao] )/.test(t)) {
+    const res = search(text, 3);
+    if (!res.length) return { text: 'Non ho capito a quale scheda si riferisce l\'intervento. Prova a citare la stanza o il nome della luce/apparecchio.' };
+    const date = /\bieri\b/.test(t) ? new Date(Date.now() - 864e5).toISOString().slice(0, 10) : today();
+    return { text: `Registro l'intervento su "${res[0].title}"${res[0].room ? ' (' + res[0].room + ')' : ''}?`, action: { tipo: 'intervento', id: res[0].id, testo: text.trim(), data: date }, alt: res.slice(1) };
+  }
+  const res = search(text, 5);
+  if (!res.length) return { text: 'Non ho trovato schede corrispondenti. Prova con altre parole (stanza, modello, codice, join…) oppure scrivi "aggiungi …" per crearne una.' };
+  return { text: res.length === 1 ? 'Ho trovato questa scheda:' : `Ho trovato ${res.length} schede:`, items: res, query: text };
+}
+
+/* ---------- AI offline (WebLLM) ---------- */
+async function gpuInfo() {
+  if (!('gpu' in navigator)) return { ok: false, why: 'Questo browser non supporta WebGPU. Usa Chrome aggiornato (Android 12+ o PC).' };
+  try {
+    const a = await navigator.gpu.requestAdapter();
+    if (!a) return { ok: false, why: 'WebGPU presente ma nessuna GPU disponibile.' };
+    return { ok: true, f16: a.features.has('shader-f16') };
+  } catch (e) { return { ok: false, why: e.message }; }
+}
+async function loadAI(modelId) {
+  if (ai.loading) return;
+  const g = await gpuInfo();
+  if (!g.ok) { toast(g.why); return; }
+  const full = `${modelId}-${g.f16 ? 'q4f16_1' : 'q4f32_1'}-MLC`;
+  ai.loading = true; ai.progress = 'Avvio…'; renderAssistant();
+  try {
+    const webllm = await import('https://esm.run/@mlc-ai/web-llm');
+    ai.engine = await webllm.CreateMLCEngine(full, {
+      initProgressCallback: (r) => { ai.progress = r.text || `${Math.round((r.progress || 0) * 100)}%`; const el = $('#aiProg'); if (el) el.textContent = ai.progress; }
+    });
+    ai.model = full;
+    cfg.ai = { enabled: true, model: modelId }; safeSet(LS_CFG, cfg);
+    toast('AI offline pronta');
+  } catch (e) {
+    ai.engine = null;
+    toast('Caricamento AI non riuscito: ' + e.message);
+  }
+  ai.loading = false; renderAssistant();
+}
+function compactItem(it) {
+  const kv = (o) => Object.entries(o || {}).map(([k, v]) => `${k}=${v}`).join('; ');
+  const logs = (it.log || []).slice(-3).map((l) => `${l.date}: ${l.text}`).join(' / ');
+  return `[id=${it.id}] ${it.title} | stanza=${it.room || '-'} | categoria=${it.cat} | stato=${it.status}` +
+    (it.brand || it.model ? ` | ${[it.brand, it.model].filter(Boolean).join(' ')}` : '') +
+    (it.code ? ` | codice=${it.code}` : '') + (it.supplier ? ` | fornitore=${it.supplier}` : '') + (it.price ? ` | prezzo=${it.price}` : '') +
+    (it.expiry ? ` | scadenza=${it.expiry}` : '') +
+    Object.entries(GROUPS).map(([g, def]) => it[g] ? ` | ${def.title.toLowerCase()}: ${kv(it[g])}` : '').join('') +
+    ((it.specs || []).length ? ` | specifiche: ${it.specs.map((s) => `${s.k}=${s.v}`).join('; ')}` : '') +
+    (it.notes ? ` | note: ${it.notes.replace(/\s+/g, ' ').slice(0, 300)}` : '') + (logs ? ` | interventi: ${logs}` : '');
+}
+function systemPrompt(ctxItems) {
+  return `Sei l'assistente del registro di casa di Gerry. Rispondi in italiano, in modo breve e preciso.
+Usa SOLO le informazioni delle SCHEDE qui sotto. Se l'informazione non c'è, dillo chiaramente e non inventare.
+Cita sempre il titolo e la stanza della scheda da cui prendi il dato.
+Stanze esistenti: ${knownRooms().join(', ')}.
+Categorie valide: ${CATS.map((c) => c.id).join(', ')}.
+
+Se l'utente chiede di AGGIUNGERE, REGISTRARE o MODIFICARE qualcosa, scrivi una frase di conferma e poi UNA azione in questo formato esatto:
+<azione>{"tipo":"nuova","scheda":{"title":"...","cat":"...","room":"...","brand":"...","model":"...","notes":"...","fixture":{"apparecchio":"..."},"lamp":{"attuale":"...","attacco":"...","potenza":"...","kelvin":"...","fornitore":"...","prezzo":"..."},"dimmer":{"modulo":"..."},"ctrl":{"nomeCrestron":"...","joinAp2":"..."},"maint":{"prossima":"AAAA-MM-GG","frequenza":"..."}}}</azione>
+<azione>{"tipo":"intervento","id":"ID_SCHEDA","testo":"cosa è stato fatto","data":"AAAA-MM-GG"}</azione>
+<azione>{"tipo":"modifica","id":"ID_SCHEDA","campi":{"room":"...","lamp":{"attacco":"..."}}}</azione>
+Includi solo i campi che conosci. Oggi è ${today()}. Non dire che hai salvato: l'utente conferma con un pulsante.
+
+SCHEDE PERTINENTI:
+${ctxItems.map(compactItem).join('\n') || '(nessuna)'}`;
+}
+function parseAction(text) {
+  const m = text.match(/<azione>\s*([\s\S]*?)\s*<\/azione>/i) || text.match(/```json\s*([\s\S]*?)```/i);
+  if (!m) return null;
+  try { return JSON.parse(m[1]); } catch { return null; }
+}
+async function aiReply(text, bubble) {
+  const ctx = search(text, 8);
+  // includi anche le schede citate nei messaggi precedenti
+  (ui.chat || []).slice(-4).forEach((m) => (m.items || []).forEach((it) => { if (!ctx.includes(it) && ctx.length < 10) ctx.push(it); }));
+  const history = (ui.chat || []).slice(-7, -1).filter((m) => m.text).map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.raw || m.text }));
+  const messages = [{ role: 'system', content: systemPrompt(ctx) }, ...history, { role: 'user', content: text }];
+  let out = '';
+  const stream = await ai.engine.chat.completions.create({ messages, stream: true, temperature: 0.2, max_tokens: 700 });
+  for await (const chunk of stream) {
+    out += chunk.choices[0]?.delta?.content || '';
+    if (bubble) bubble.textContent = out.replace(/<azione>[\s\S]*?(<\/azione>|$)/gi, '').trim();
+  }
+  const action = parseAction(out);
+  return { text: out.replace(/<azione>[\s\S]*?<\/azione>/gi, '').replace(/```json[\s\S]*?```/gi, '').trim(), raw: out, action, items: ctx.slice(0, 3) };
+}
+
+/* ---------- Applicazione azioni ---------- */
+const TOP_FIELDS = ['title', 'cat', 'room', 'brand', 'model', 'code', 'status', 'date', 'expiry', 'supplier', 'price', 'link', 'notes'];
+function sanitize(obj) {
+  const out = {};
+  TOP_FIELDS.forEach((k) => { if (obj[k] != null && obj[k] !== '') out[k] = String(obj[k]).slice(0, 2000); });
+  if (out.cat && !CATS.some((c) => c.id === out.cat)) out.cat = guessCat(`${out.title} ${out.notes || ''}`);
+  if (out.status && !statusOf(out.status)) delete out.status;
+  Object.entries(GROUPS).forEach(([g, def]) => {
+    if (obj[g] && typeof obj[g] === 'object') {
+      const o = {};
+      def.fields.forEach(([k]) => { if (obj[g][k]) o[k] = String(obj[g][k]).slice(0, 500); });
+      if (Object.keys(o).length) out[g] = o;
+    }
+  });
+  return out;
+}
+function applyAction(a) {
+  const now = new Date().toISOString();
+  if (a.tipo === 'nuova') {
+    const s = sanitize(a.scheda || {});
+    const it = { id: uid(), cat: 'note', title: 'Nuova scheda', house: ui.house !== 'tutte' ? ui.house : data.houses[0], status: 'ok', specs: [], log: [], tags: [], photos: [], ...s, updated: now };
+    data.items.push(it); persist(); return it;
+  }
+  const it = data.items.find((i) => i.id === a.id);
+  if (!it) { toast('Scheda non trovata'); return null; }
+  if (a.tipo === 'intervento') {
+    (it.log = it.log || []).push({ date: /^\d{4}-\d{2}-\d{2}$/.test(a.data || '') ? a.data : today(), text: String(a.testo || '').slice(0, 1000) });
+  } else if (a.tipo === 'modifica') {
+    const s = sanitize(a.campi || {});
+    Object.keys(GROUPS).forEach((g) => { if (s[g]) { it[g] = { ...(it[g] || {}), ...s[g] }; delete s[g]; } });
+    Object.assign(it, s);
+  }
+  it.updated = now; persist(); return it;
+}
+function actionPreview(a) {
+  if (a.tipo === 'nuova') {
+    const s = sanitize(a.scheda || {});
+    const rows = [['Titolo', s.title], ['Categoria', s.cat && catOf(s.cat).label], ['Stanza', s.room], ['Marca/modello', [s.brand, s.model].filter(Boolean).join(' ')],
+      ['Fornitore', s.supplier], ['Prezzo', s.price],
+      ...Object.keys(GROUPS).flatMap((g) => Object.entries(s[g] || {}).map(([k, v]) => [fieldLabel(g, k), v]))].filter((r) => r[1]);
+    return `<b>➕ Nuova scheda</b>${kvHtml(rows)}`;
+  }
+  const it = data.items.find((i) => i.id === a.id);
+  const name = it ? `${esc(it.title)}${it.room ? ' · ' + esc(it.room) : ''}` : esc(a.id);
+  if (a.tipo === 'intervento') return `<b>🛠 Intervento su ${name}</b>${kvHtml([['Data', fmtDate(a.data || today())], ['Testo', a.testo]])}`;
+  const s = sanitize(a.campi || {});
+  const rows = Object.entries(s).flatMap(([k, v]) => typeof v === 'object' ? Object.entries(v).map(([kk, vv]) => [`${k}.${kk}`, vv]) : [[k, v]]);
+  return `<b>✏️ Modifica ${name}</b>${kvHtml(rows)}`;
+}
+
+/* ---------- Interfaccia ---------- */
+function msgHtml(m, i) {
+  if (m.role === 'user') return `<div class="msg user">${esc(m.text)}</div>`;
+  let h = `<div class="msg bot"><div class="mtext">${esc(m.text)}</div>`;
+  (m.items || []).forEach((it) => {
+    const f = m.query ? relevantFields(m.query, it) : [];
+    h += `<div class="mcard" data-open="${esc(it.id)}"><div class="t">${catOf(it.cat).icon} ${esc(it.title)}${it.room ? ` <span class="hint">· ${esc(it.room)}</span>` : ''}</div>${f.length ? kvHtml(f) : ''}</div>`;
+  });
+  if (m.action && !m.done) {
+    h += `<div class="maction">${actionPreview(m.action)}<div class="actions">
+      <button class="btn primary small" data-apply="${i}">✔ Salva</button>
+      ${m.action.tipo === 'nuova' ? `<button class="btn small" data-editdraft="${i}">✏️ Apri e completa</button>` : ''}
+      <button class="btn small" data-cancel="${i}">Annulla</button></div>
+      ${(m.alt || []).length ? `<div class="hint" style="margin-top:6px">Oppure su: ${m.alt.map((a) => `<button class="chip" data-alt="${i}" data-altid="${esc(a.id)}">${esc(a.title)}${a.room ? ' · ' + esc(a.room) : ''}</button>`).join(' ')}</div>` : ''}
+    </div>`;
+  }
+  if (m.done) h += `<div class="hint">${esc(m.done)}</div>`;
+  return h + '</div>';
+}
+function renderAssistant() {
+  if (!location.hash.startsWith('#/ai')) return;
+  ui.chat = ui.chat || [];
+  $('#pageTitle').textContent = '🤖 Assistente';
+  const engineLabel = ai.engine ? `AI offline · ${esc(ai.model)}` : 'Ricerca locale';
+  const sel = (cfg.ai && cfg.ai.model) || AI_MODELS[0].id;
+  $('#app').innerHTML = `
+    <div class="panel aibar">
+      <div><b>Motore:</b> ${engineLabel}</div>
+      ${ai.engine ? '' : ai.loading
+        ? `<div class="hint">Download e avvio del modello (solo la prima volta)… <span id="aiProg">${esc(ai.progress)}</span></div>`
+        : `<details><summary class="hint">Attiva l'AI offline (risposte in linguaggio naturale)</summary>
+            <p class="hint">Il modello gira nel browser, sul dispositivo: i dati non escono dal telefono. Si scarica una volta e poi funziona anche senza rete. Serve Chrome con WebGPU. Con Wi-Fi è meglio.</p>
+            <select id="aiModel">${AI_MODELS.map((m) => `<option value="${m.id}" ${m.id === sel ? 'selected' : ''}>${esc(m.label)}</option>`).join('')}</select>
+            <div class="actions"><button class="btn primary small" id="aiLoad">⬇️ Scarica e attiva</button></div>
+          </details>`}
+    </div>
+    <div class="chat" id="chat">${ui.chat.length ? ui.chat.map(msgHtml).join('') : `
+      <div class="msg bot"><div class="mtext">Ciao! Chiedimi qualcosa sulla casa oppure dimmi cosa registrare. Esempi:</div>
+        <div class="chips">${['Che attacco ha la piantana dello studio?', 'Join AP2 delle luci in camera', 'Cosa c\'è da fare?', 'Aggiungi lampadina E27 10W 2700K nel corridoio', 'Ho sostituito la lampada della vetrina'].map((s) => `<button class="chip" data-ex="${esc(s)}">${esc(s)}</button>`).join('')}</div></div>`}
+    </div>
+    <form id="chatForm" class="chatbar">
+      <input id="chatIn" autocomplete="off" placeholder="Chiedi o registra qualcosa…" ${ai.busy ? 'disabled' : ''}>
+      <button class="btn primary" type="submit" ${ai.busy ? 'disabled' : ''}>➤</button>
+    </form>`;
+  const chat = $('#chat'); chat.scrollTop = chat.scrollHeight;
+  window.scrollTo(0, document.body.scrollHeight);
+  const load = $('#aiLoad'); if (load) load.onclick = () => loadAI($('#aiModel').value);
+  $('#chatForm').onsubmit = (e) => { e.preventDefault(); const v = $('#chatIn').value.trim(); if (v) sendChat(v); };
+  $('#app').querySelectorAll('[data-ex]').forEach((b) => b.onclick = () => sendChat(b.dataset.ex));
+  $('#app').querySelectorAll('[data-open]').forEach((b) => b.onclick = () => go(`/item/${b.dataset.open}`));
+  $('#app').querySelectorAll('[data-apply]').forEach((b) => b.onclick = () => {
+    const m = ui.chat[b.dataset.apply]; const it = applyAction(m.action);
+    if (it) { m.done = m.action.tipo === 'nuova' ? `✔ Scheda "${it.title}" creata.` : `✔ Salvato su "${it.title}".`; m.items = [it]; m.query = ''; }
+    renderAssistant();
+  });
+  $('#app').querySelectorAll('[data-editdraft]').forEach((b) => b.onclick = () => {
+    const m = ui.chat[b.dataset.editdraft]; ui.draft = sanitize(m.action.scheda || {}); m.done = 'Aperta nel modulo di modifica.'; go('/new');
+  });
+  $('#app').querySelectorAll('[data-cancel]').forEach((b) => b.onclick = () => { ui.chat[b.dataset.cancel].done = 'Annullato.'; renderAssistant(); });
+  $('#app').querySelectorAll('[data-alt]').forEach((b) => b.onclick = () => {
+    const m = ui.chat[b.dataset.alt]; const alt = data.items.find((i) => i.id === b.dataset.altid);
+    m.action.id = alt.id; m.text = `Registro l'intervento su "${alt.title}"${alt.room ? ' (' + alt.room + ')' : ''}?`; m.alt = []; renderAssistant();
+  });
+  const inp = $('#chatIn'); if (inp && !ai.busy) inp.focus({ preventScroll: true });
+}
+async function sendChat(text) {
+  ui.chat = ui.chat || [];
+  ui.chat.push({ role: 'user', text });
+  if (!ai.engine) { ui.chat.push({ role: 'bot', ...localReply(text) }); renderAssistant(); return; }
+  ai.busy = true;
+  const m = { role: 'bot', text: '…' };
+  ui.chat.push(m); renderAssistant();
+  const bubbles = $('#chat').querySelectorAll('.msg.bot .mtext');
+  try {
+    Object.assign(m, await aiReply(text, bubbles[bubbles.length - 1]));
+    if (!m.text && !m.action) m.text = '(nessuna risposta)';
+  } catch (e) {
+    Object.assign(m, localReply(text), { text: `AI non disponibile (${e.message}). Risultato della ricerca locale:` });
+  }
+  ai.busy = false; renderAssistant();
+}
+// Ricarica automatica del modello se era già stato attivato (usa la cache del browser)
+function maybeAutoloadAI() { if (cfg.ai && cfg.ai.enabled && !ai.engine && !ai.loading) loadAI(cfg.ai.model); }

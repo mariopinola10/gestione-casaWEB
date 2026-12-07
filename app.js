@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -35,27 +35,52 @@ const STATUSES = [
 ];
 const OPEN_STATUSES = ['da-fare', 'in-prova', 'in-corso', 'da-verificare', 'da-comprare', 'da-rendere', 'guasto'];
 
-// Gruppi di campi opzionali (mostrati solo se compilati)
+// Gruppi di campi opzionali, nell'ordine in cui vengono mostrati.
+// Campo: [chiave, etichetta, placeholder, tipo]  (tipo: 'date' | 'item')
 const GROUPS = {
-  lamp: {
-    title: 'Lampada', icon: '💡', openFor: ['illuminazione'],
+  ctrl: {
+    title: 'Punto luce Crestron / comando', icon: '🎛️', openFor: ['illuminazione', 'domotica'], showFor: ['illuminazione', 'domotica'],
     fields: [
-      ['apparecchio', 'Apparecchio (marca/codice)'], ['attacco', 'Attacco', 'es. E27, R7s, 2G11, G5'],
-      ['potenza', 'Potenza', 'es. 36 W'], ['kelvin', 'Temperatura colore', 'es. 3000 K / 830'],
-      ['dimensioni', 'Lunghezza / dimensioni', 'es. 1149 mm'], ['qta', 'Quantità'],
-      ['dimmerabile', 'Dimmerabile', 'sì / no / da verificare'], ['attuale', 'Lampada attuale'],
-      ['sostituzione', 'Sostituzione LED'], ['criticita', 'Criticità', 'Alta / Media / Bassa']
+      ['nomeCrestron', 'Nome Crestron (da script)'], ['tipo', 'Tipo comando', 'Dimmer, On/Off, Scena, RGB, Persiana…'],
+      ['modulo', 'Modulo / canale', 'es. DIN-1DIM4 ch2'], ['joinCmd', 'Join comando (CIP)'], ['joinFb', 'Join feedback (CIP)'],
+      ['joinXml', 'Join XML'], ['joinAp2', 'Join AP2 / EISC'], ['haEntity', 'Entità Home Assistant'], ['script', 'Script bridge']
     ]
   },
-  ctrl: {
-    title: 'Comando e join', icon: '🎛️', openFor: ['illuminazione', 'domotica'],
+  fixture: {
+    title: 'Apparecchio', icon: '🏮', openFor: ['illuminazione'], showFor: ['illuminazione'],
+    fields: [['apparecchio', 'Marca e modello'], ['codice', 'Codice'], ['corpi', 'Numero di corpi'], ['note', 'Note apparecchio']]
+  },
+  dimmer: {
+    title: 'Dimmer', icon: '🎚️', openFor: [], showFor: ['illuminazione'],
+    fields: [['modulo', 'Modulo dimmer', 'es. DIN-1DIM4'], ['canale', 'Canale'], ['taglio', 'Tipo di regolazione', 'trailing edge, 0–10 V…'],
+      ['caricoMax', 'Carico massimo'], ['note', 'Compatibilità / note']]
+  },
+  lamp: {
+    title: 'Lampadina', icon: '💡', openFor: ['illuminazione'], showFor: ['illuminazione', 'ricambi'],
     fields: [
-      ['tipo', 'Tipo comando', 'Dimmer, On/Off, Scena, RGB, Persiana…'], ['modulo', 'Modulo / canale', 'es. DIN-1DIM4 ch2'],
-      ['joinCmd', 'Join comando (CIP)'], ['joinFb', 'Join feedback (CIP)'], ['joinXml', 'Join XML'],
-      ['joinAp2', 'Join AP2 / EISC'], ['haEntity', 'Entità Home Assistant'], ['script', 'Script bridge']
+      ['attuale', 'Modello installato'], ['attacco', 'Attacco', 'es. E27, R7s, 2G11, G5'], ['potenza', 'Potenza', 'es. 36 W'],
+      ['kelvin', 'Temperatura colore', 'es. 3000 K / 830'], ['lumen', 'Lumen'], ['dimensioni', 'Lunghezza / dimensioni', 'es. 1149 mm'],
+      ['dimmerabile', 'Dimmerabile', 'sì / no / da verificare'], ['qta', 'Quantità installate'],
+      ['fornitore', 'Fornitore'], ['prezzo', 'Prezzo'], ['acquisto', 'Data acquisto', '', 'date'],
+      ['sostituzione', 'Sostituzione LED / ricambio'], ['scorte', 'Scorte in casa'], ['criticita', 'Criticità', 'Alta / Media / Bassa']
     ]
+  },
+  maint: {
+    title: 'Manutenzione e scadenze', icon: '⏰', openFor: [], showFor: null,
+    fields: [['prossima', 'Prossima revisione / scadenza', '', 'date'], ['frequenza', 'Frequenza', 'es. ogni anno'],
+      ['ultima', 'Ultima revisione', '', 'date'], ['note', 'Note']]
+  },
+  spare: {
+    title: 'Ricambio: dove va', icon: '🔁', openFor: ['ricambi'], showFor: ['ricambi'],
+    fields: [['per', 'Da installare / installato su', '', 'item'], ['dove', 'Dove è conservato'], ['stato', 'Stato ricambio', 'in casa, da comprare, installato…'],
+      ['scorte', 'Quantità di scorta']]
   }
 };
+const groupVisible = (g, it) => !GROUPS[g].showFor || GROUPS[g].showFor.includes(it.cat) || Object.values(it[g] || {}).some(Boolean);
+const fieldLabel = (g, k) => (GROUPS[g].fields.find((f) => f[0] === k) || [k, k])[1];
+function nextDate(it) {
+  return [it.expiry, it.maint && it.maint.prossima].filter(Boolean).sort()[0] || '';
+}
 
 /* ---------- Stato ---------- */
 let data = null;      // { version, updated, houses: [], items: [] }
@@ -330,6 +355,7 @@ function route() {
   if (view === 'new') return renderEdit(null, id);
   if (view === 'scadenze') return renderDeadlines();
   if (view === 'settings') return renderSettings();
+  if (view === 'ai') return renderAssistant();
   renderList();
 }
 
@@ -355,14 +381,15 @@ function matches(it) {
 function cardHtml(it) {
   const c = catOf(it.cat);
   const st = statusOf(it.status);
-  const sub = [it.brand, it.model].filter(Boolean).join(' · ') || (it.lamp && it.lamp.apparecchio) || '';
-  const d = daysTo(it.expiry);
+  const sub = [it.brand, it.model].filter(Boolean).join(' · ') || (it.fixture && it.fixture.apparecchio) || (it.ctrl && it.ctrl.nomeCrestron) || '';
+  const nd = nextDate(it);
+  const d = daysTo(nd);
   const ll = lastLog(it);
   const joins = it.ctrl && [it.ctrl.joinCmd, it.ctrl.joinAp2].filter(Boolean).join(' · ');
   let exp = '';
   if (d !== null) {
     const cls = d < 0 ? 'danger' : d <= 60 ? 'warn' : 'muted';
-    exp = `<span class="badge ${cls}">⏰ ${d < 0 ? 'scaduto' : fmtDate(it.expiry)}</span>`;
+    exp = `<span class="badge ${cls}">⏰ ${d < 0 ? 'scaduto' : fmtDate(nd)}</span>`;
   }
   return `<div class="card" data-id="${esc(it.id)}">
     <div class="ico">${c.icon}</div>
@@ -390,7 +417,7 @@ function renderList() {
     ? scope.filter((i) => OPEN_STATUSES.includes(i.status)).length
     : scope.filter((i) => i.cat === id).length;
   const openN = count('aperti');
-  const dueN = scope.filter((i) => { const d = daysTo(i.expiry); return d !== null && d <= 60; }).length;
+  const dueN = scope.filter((i) => { const d = daysTo(nextDate(i)); return d !== null && d <= 60; }).length;
   const rooms = [...new Set(houseScope.map((i) => i.room).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const chips = [{ id: 'tutto', label: 'Tutto', icon: '' }, { id: 'aperti', label: 'Da fare', icon: '📌' }, ...CATS]
     .filter((c) => c.id === 'tutto' || c.id === 'aperti' || count(c.id) > 0 || ui.cat === c.id)
@@ -454,11 +481,19 @@ function renderItem(id) {
     ['Link', it.link ? `<a href="${esc(it.link)}" target="_blank" rel="noopener">apri ↗</a>` : '', true],
     ['Tag', (it.tags || []).join(', ')]
   ].filter((r) => r[1]);
+  const fmtVal = (g, k, v) => {
+    const f = GROUPS[g].fields.find((x) => x[0] === k) || [];
+    if (f[3] === 'date') return esc(fmtDate(v));
+    if (f[3] === 'item') { const t = data.items.find((i) => i.id === v); return t ? `<a href="#/item/${esc(t.id)}">${esc(t.title)}${t.room ? ' · ' + esc(t.room) : ''}</a>` : esc(v); }
+    return esc(v);
+  };
   const groupsHtml = Object.entries(GROUPS).map(([g, def]) => {
     const vals = it[g] || {};
-    const r = def.fields.filter(([k]) => vals[k]).map(([k, label]) => [label, vals[k]]);
+    const r = def.fields.filter(([k]) => vals[k]).map(([k, label]) => [label, fmtVal(g, k, vals[k]), true]);
     return r.length ? `<div class="panel"><h2>${def.icon} ${esc(def.title)}</h2>${kvHtml(r)}</div>` : '';
   }).join('');
+  const spares = data.items.filter((i) => i.spare && i.spare.per === it.id);
+  const sparesHtml = spares.length ? `<div class="panel"><h2>🔁 Ricambi e scorte per questa scheda</h2><div class="list">${spares.map(cardHtml).join('')}</div></div>` : '';
   const specs = (it.specs || []).filter((s) => s.k || s.v);
   const log = (it.log || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const photos = it.photos || [];
@@ -469,6 +504,7 @@ function renderItem(id) {
       ${it.notes ? `<h3>Note</h3><div class="notes">${esc(it.notes)}</div>` : ''}
     </div>
     ${groupsHtml}
+    ${sparesHtml}
     ${specs.length ? `<div class="panel"><h2>Specifiche</h2>${kvHtml(specs.map((s) => [s.k, s.v]))}</div>` : ''}
     <div class="panel">
       <h2>📷 Foto</h2>
@@ -496,6 +532,7 @@ function renderItem(id) {
       .catch(() => { const im = $(`[data-ph-img="${i}"]`); if (im) im.parentElement.classList.add('broken'); });
   });
   $('#app').querySelectorAll('[data-ph]').forEach((b) => b.onclick = () => openViewer(it, Number(b.dataset.ph)));
+  $('#app').querySelectorAll('.card').forEach((c) => c.onclick = () => go(`/item/${c.dataset.id}`));
   $('#fPhoto').onchange = (e) => addPhotos(it, [...e.target.files]);
   $('#bEdit').onclick = () => go(`/edit/${it.id}`);
   $('#bBack').onclick = () => history.length > 1 ? history.back() : go('/');
@@ -534,15 +571,21 @@ function renderEdit(id, presetCat) {
     }
     : data.items.find((i) => i.id === id);
   if (!it) return go('/');
+  if (isNew && ui.draft) { Object.assign(it, ui.draft); ui.draft = null; }
   $('#pageTitle').textContent = isNew ? 'Nuova scheda' : 'Modifica';
   const opt = (list, sel) => list.map((o) => `<option value="${esc(o.id ?? o)}" ${(o.id ?? o) === sel ? 'selected' : ''}>${esc(o.icon ? o.icon + ' ' + o.label : o.label ?? o)}</option>`).join('');
   const rooms = [...new Set(data.items.map((i) => i.room).filter(Boolean))].sort();
+  const others = data.items.filter((i) => i.id !== it.id).sort((a, b) => `${a.room}${a.title}`.localeCompare(`${b.room}${b.title}`));
+  const fieldInput = (g, [k, label, ph, type], val) => {
+    if (type === 'item') return `<select data-g="${g}" data-gk="${k}"><option value="">—</option>${others.map((o) => `<option value="${esc(o.id)}" ${o.id === val ? 'selected' : ''}>${esc((o.room ? o.room + ' · ' : '') + o.title)}</option>`).join('')}</select>`;
+    return `<input data-g="${g}" data-gk="${k}" ${type === 'date' ? 'type="date"' : ''} value="${esc(val)}" placeholder="${esc(ph || '')}">`;
+  };
   const groupForm = Object.entries(GROUPS).map(([g, def]) => {
     const vals = it[g] || {};
     const hasVals = Object.values(vals).some(Boolean);
-    return `<details class="grp" ${hasVals || def.openFor.includes(it.cat) ? 'open' : ''}>
+    return `<details class="grp" data-grp="${g}" ${hasVals || def.openFor.includes(it.cat) ? 'open' : ''} ${groupVisible(g, it) ? '' : 'hidden'}>
       <summary>${def.icon} ${esc(def.title)}</summary>
-      <div class="grid2">${def.fields.map(([k, label, ph]) => `<div class="field"><label>${esc(label)}</label><input data-g="${g}" data-gk="${k}" value="${esc(vals[k])}" placeholder="${esc(ph || '')}"></div>`).join('')}</div>
+      <div class="grid2">${def.fields.map((f) => `<div class="field"><label>${esc(f[1])}</label>${fieldInput(g, f, vals[f[0]])}</div>`).join('')}</div>
     </details>`;
   }).join('');
   $('#app').innerHTML = `
@@ -564,7 +607,7 @@ function renderEdit(id, presetCat) {
     ${groupForm}
     <div class="row2">
       <div class="field"><label>Data (acquisto/installazione)</label><input type="date" name="date" value="${esc(it.date)}"></div>
-      <div class="field"><label>Scadenza / prossima verifica</label><input type="date" name="expiry" value="${esc(it.expiry)}"></div>
+      <div class="field"><label>Scadenza (garanzia, sostituzione…)</label><input type="date" name="expiry" value="${esc(it.expiry)}"></div>
     </div>
     <div class="row2">
       <div class="field"><label>Fornitore / negozio</label><input name="supplier" value="${esc(it.supplier)}"></div>
@@ -590,6 +633,9 @@ function renderEdit(id, presetCat) {
   </form>`;
   const wireRm = () => $('#app').querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => b.parentElement.remove());
   wireRm();
+  $('#f [name=cat]').onchange = (e) => {
+    $('#app').querySelectorAll('[data-grp]').forEach((el) => { el.hidden = !groupVisible(el.dataset.grp, { ...it, cat: e.target.value }); });
+  };
   $('#addSpec').onclick = () => { $('#specs').insertAdjacentHTML('beforeend', rowSpec()); wireRm(); };
   $('#addLog').onclick = () => { $('#logs').insertAdjacentHTML('beforeend', rowLog()); wireRm(); };
   $('#bCancel').onclick = () => go(isNew ? '/' : `/item/${it.id}`);
@@ -622,8 +668,8 @@ function renderEdit(id, presetCat) {
 /* ---------- Scadenze ---------- */
 function renderDeadlines() {
   $('#pageTitle').textContent = '⏰ Scadenze';
-  const items = data.items.filter((i) => i.expiry && (ui.house === 'tutte' || i.house === ui.house))
-    .sort((a, b) => a.expiry.localeCompare(b.expiry));
+  const items = data.items.filter((i) => nextDate(i) && (ui.house === 'tutte' || i.house === ui.house))
+    .sort((a, b) => nextDate(a).localeCompare(nextDate(b)));
   $('#app').innerHTML = `
     <div class="list">${items.map(cardHtml).join('') || '<div class="empty">Nessuna scadenza impostata.</div>'}</div>
     <div class="actions"><button class="btn" id="bBack">← Indietro</button></div>`;
@@ -737,12 +783,14 @@ async function init() {
   await loadData();
   $('#btnHome').onclick = () => { ui.cat = 'tutto'; ui.q = ''; ui.room = 'tutte'; go('/'); route(); };
   $('#btnSettings').onclick = () => go('/settings');
+  $('#btnAI').onclick = () => go('/ai');
   $('#btnAdd').onclick = () => go('/new');
   window.addEventListener('hashchange', route);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeViewer(); });
   updateSyncBadge();
   route();
   if (ghConfigured() && !meta.dirty) ghPull(true);
+  maybeAutoloadAI();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
   }

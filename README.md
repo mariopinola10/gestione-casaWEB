@@ -57,6 +57,12 @@ Se modifichi da due dispositivi senza sincronizzare, l'app rifiuta il salvataggi
 - **Scadenze** mostra le schede ordinate per data di scadenza: in arancione quelle entro 60 giorni, in rosso quelle scadute.
 - **Backup**: esporta e importa il JSON dalle impostazioni.
 
+## Assistente 🤖
+
+- **Ricerca locale**: è sempre attiva, istantanea e funziona offline. Trova le schede e mostra solo i campi pertinenti, per esempio "che attacco ha…" o "join AP2…".
+- **Comandi**: "aggiungi …" prepara una nuova scheda; "ho sostituito / ho cambiato …" registra un intervento sulla scheda trovata. Prima di salvare chiede sempre conferma.
+- **AI offline (facoltativa)**: dalla pagina dell'assistente, "Attiva l'AI offline". Scarica un piccolo modello (Qwen 2.5, da 0,4 a 2 GB) che gira nel browser con WebGPU tramite WebLLM. Dopo il primo download funziona senza rete e i dati non escono dal dispositivo. Richiede Chrome aggiornato con WebGPU.
+
 ## Aggiornare l'app
 
 Dopo aver modificato i file, aumenta `CACHE` in `sw.js` (es. `casa-v1.0.1`) e `APP_VERSION` in `app.js`, così i telefoni scaricano la nuova versione.
