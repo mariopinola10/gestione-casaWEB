@@ -79,12 +79,60 @@ function findRoom(text) {
   return '';
 }
 
+/* ---------- Comprensione della domanda ---------- */
+const KIND_HINTS = [
+  [/\bluc[ei]\b|lampad|illumina|faretti?|piantan/, (i) => i.cat === 'illuminazione', 'luci'],
+  [/persian|tapparell/, (i) => (i.tags || []).includes('persiane'), 'persiane'],
+  [/\btv\b|televis/, (i) => (i.tags || []).includes('tv'), 'TV'],
+  [/\baudio\b|music|cass[ae]/, (i) => (i.tags || []).includes('audio'), 'zone audio'],
+  [/\bscen[ae]\b/, (i) => (i.tags || []).includes('scene') || /^Scena|scena/i.test(i.title), 'scene'],
+  [/elettrodomest/, (i) => i.cat === 'elettrodomestici', 'elettrodomestici'],
+  [/ricamb|scort/, (i) => i.cat === 'ricambi' || !!i.spare, 'ricambi'],
+  [/fornitor|negoz/, (i) => i.cat === 'fornitori', 'fornitori'],
+  [/sicurezz|rilevator/, (i) => i.cat === 'sicurezza', 'dispositivi di sicurezza'],
+  [/strument|attrezz/, (i) => i.cat === 'strumenti', 'strumenti'],
+  [/da fare|da verificare|in sospeso|aperti|cose da/, (i) => OPEN_STATUSES.includes(i.status), 'cose da fare'],
+  [/scadenz|revision|scade/, (i) => !!nextDate(i), 'scadenze']
+];
+const FILLER = /\b(che|quali|quale|quanti|quante|cosa|ho|hai|abbiamo|ci sono|c'?e|dimmi|elenca|mostra|mostrami|fammi vedere|sai|dirmi|tutte?|tutti|le|i|gli|la|il|in|nel|nella|nello|del|della|di|a|al|alla|per|solo|soltanto|e|mi|sono|stanno|sta|presenti|installat[ei])\b/g;
+function parseIntent(text) {
+  const t = norm(text);
+  let room = '';
+  const used = [...new Set(data.items.map((i) => i.room).filter(Boolean))].sort((a, b) => b.length - a.length);
+  room = used.find((r) => t.includes(norm(r))) || '';
+  if (!room && /\bcamera\b/.test(t)) room = used.find((r) => /^camera padronale/i.test(r)) || '';
+  if (!room && /\bbagno\b/.test(t)) room = '';
+  const kinds = KIND_HINTS.filter(([re]) => re.test(t));
+  // testo rimanente: parole che non sono stanza, tipo o riempitivo
+  const roomWords = new Set(norm(room).split(/\s+/).concat(room ? ['camera', 'bagno'] : []));
+  let t2 = t;
+  kinds.forEach(([re]) => { t2 = t2.replace(new RegExp(re.source, 'g'), ' '); });
+  const isFiller = (w) => !w.replace(FILLER, '').replace(/'/g, '').trim();
+  const rest = t2.replace(/[^a-z0-9x' ]/g, ' ').split(/\s+/)
+    .filter((w) => w && !roomWords.has(w) && !kinds.some(([re]) => re.test(w)) && !isFiller(w))
+    .filter((w) => w.length > 3 || /\d/.test(w)).join(' ');
+  return { room, kinds, rest, only: /^\s*solo\b/.test(t) };
+}
+function smartSearch(text, limit = 8) {
+  let it = parseIntent(text);
+  // "solo luci" → riusa la stanza della domanda precedente
+  if (it.only && !it.room && ui.lastIntent) it.room = ui.lastIntent.room;
+  let pool = data.items;
+  if (it.room) pool = pool.filter((i) => i.room === it.room);
+  it.kinds.forEach(([, f]) => { pool = pool.filter(f); });
+  ui.lastIntent = { room: it.room, kinds: it.kinds };
+  const filtered = !!(it.room || it.kinds.length);
+  if (filtered && !it.rest) return { items: pool.sort((a, b) => a.title.localeCompare(b.title)), list: true, intent: it };
+  const scored = search(it.rest || text, limit, pool);
+  return { items: scored.length ? scored : (filtered ? pool.slice(0, limit) : []), list: false, intent: it };
+}
+
 /* ---------- Ricerca ---------- */
-function search(q, limit = 8) {
+function search(q, limit = 8, pool = data.items) {
   const toks = tokensOf(q);
   if (!toks.length) return [];
   const room = findRoom(q);
-  return data.items.map((it) => {
+  return pool.map((it) => {
     const hay = itemHay(it), title = norm(it.title), rn = norm(it.room);
     let s = 0, hit = 0;
     toks.forEach((t) => {
@@ -113,8 +161,9 @@ function relevantFields(q, it) {
     const v = getPath(it, p); if (v) out.push([label(p), /expiry|prossima/.test(p) ? fmtDate(v) : v]);
   });
   if (!out.length) {
-    [['Stanza', it.room], ['Modello', [it.brand, it.model].filter(Boolean).join(' ')], ['Lampada', it.lamp && (it.lamp.attuale || it.lamp.attacco)],
-      ['Join', it.ctrl && [it.ctrl.joinCmd, it.ctrl.joinXml, it.ctrl.joinAp2].filter(Boolean).join(' | ')], ['Stato', (statusOf(it.status) || {}).label]]
+    [['Apparecchio', it.fixture && it.fixture.apparecchio], ['Modello', [it.brand, it.model].filter(Boolean).join(' ')],
+      ['Lampadina', it.lamp && [it.lamp.attuale, it.lamp.attacco].filter(Boolean).join(' · ')], ['Comando', it.ctrl && it.ctrl.tipo],
+      ['Stato', it.status !== 'ok' ? (statusOf(it.status) || {}).label : '']]
       .forEach(([k, v]) => { if (v) out.push([k, v]); });
   }
   return out.slice(0, 6);
@@ -155,13 +204,24 @@ function localReply(text) {
     return { text: 'Ho preparato questa scheda. Controllala e salvala, oppure aprila per completarla.', action: { tipo: 'nuova', scheda: draft } };
   }
   if (/(intervento|ho (cambiato|sostituito|riparato|pulito|installato|montato|messo|tolto|aggiustato|controllato|verificato)|oggi ho|ieri ho|cambiat[ao] |sostituit[ao] )/.test(t)) {
-    const res = search(text, 3);
+    const res = smartSearch(text, 3).items.slice(0, 3);
     if (!res.length) return { text: 'Non ho capito a quale scheda si riferisce l\'intervento. Prova a citare la stanza o il nome della luce/apparecchio.' };
     const date = /\bieri\b/.test(t) ? new Date(Date.now() - 864e5).toISOString().slice(0, 10) : today();
     return { text: `Registro l'intervento su "${res[0].title}"${res[0].room ? ' (' + res[0].room + ')' : ''}?`, action: { tipo: 'intervento', id: res[0].id, testo: text.trim(), data: date }, alt: res.slice(1) };
   }
-  const res = search(text, 5);
-  if (!res.length) return { text: 'Non ho trovato schede corrispondenti. Prova con altre parole (stanza, modello, codice, join…) oppure scrivi "aggiungi …" per crearne una.' };
+  const r = smartSearch(text, 5);
+  const res = r.items;
+  if (!res.length) {
+    const where = r.intent.room ? ` in ${r.intent.room}` : '';
+    const what = r.intent.kinds.map((k) => k[2]).join(', ');
+    return { text: what ? `Non risultano ${what}${where} nel registro.` : 'Non ho trovato schede corrispondenti. Prova con altre parole (stanza, modello, codice, join…) oppure scrivi "aggiungi …" per crearne una.' };
+  }
+  if (r.list) {
+    const what = r.intent.kinds.map((k) => k[2]).join(', ') || 'schede';
+    const where = r.intent.room ? ` in ${r.intent.room}` : '';
+    const names = res.map((i) => i.title + (r.intent.room ? '' : ` (${i.room || 'senza stanza'})`));
+    return { text: `${what.charAt(0).toUpperCase() + what.slice(1)}${where}: ${res.length}.\n• ${names.join('\n• ')}`, items: res, query: text, compact: true };
+  }
   return { text: res.length === 1 ? 'Ho trovato questa scheda:' : `Ho trovato ${res.length} schede:`, items: res, query: text };
 }
 
@@ -234,7 +294,8 @@ function parseAction(text) {
   try { return JSON.parse(m[1]); } catch { return null; }
 }
 async function aiReply(text, bubble) {
-  const ctx = search(text, 5);
+  const sr = smartSearch(text, 5);
+  const ctx = sr.items.slice(0, sr.list ? 12 : 5);
   // includi anche le schede citate nei messaggi precedenti
   (ui.chat || []).slice(-4).forEach((m) => (m.items || []).forEach((it) => { if (!ctx.includes(it) && ctx.length < 6) ctx.push(it); }));
   const history = (ui.chat || []).slice(-5, -1).filter((m) => m.text).map((m) => ({ role: m.role === 'user' ? 'user' : 'assistant', content: m.raw || m.text }));
@@ -377,7 +438,12 @@ async function sendChat(text) {
     Object.assign(m, await aiReply(text, bubbles[bubbles.length - 1]));
     if (!m.text && !m.action) m.text = '(nessuna risposta)';
   } catch (e) {
-    Object.assign(m, localReply(text), { text: `AI non disponibile (${e.message}). Risultato della ricerca locale:` });
+    const lost = /disposed|no longer exists|device (was )?lost|GPUDevice|external Instance/i.test(e.message || '');
+    if (lost) { try { await ai.engine.unload(); } catch { /* già perso */ } ai.engine = null; ai.model = null; }
+    const loc = localReply(text);
+    Object.assign(m, loc, { text: (lost
+      ? '⚠️ La scheda grafica ha interrotto l\'AI, che ho spento. Puoi riattivarla dall\'alto. Intanto ecco la ricerca locale:\n'
+      : `AI non disponibile (${e.message}). Ricerca locale:\n`) + loc.text });
   }
   ai.busy = false; renderAssistant();
 }
