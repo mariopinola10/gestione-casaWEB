@@ -819,3 +819,28 @@ body.has-actionbar { padding-bottom: 96px; }
 .itile.notif.warn { border-left: 4px solid var(--warn); }
 .itile.notif.new .tt b::after { content: ' •'; color: var(--danger); }
 @media (max-width: 400px) { .topbar .icon-btn { width: 34px; } }
+
+/* ---------- Auto e ristoranti (v1.8) ---------- */
+.rows .r.log { grid-template-columns: 126px 84px 1fr auto; }
+.rows .r.log [data-km] { display: none; }
+form.cat-auto .rows .r.log { grid-template-columns: 126px 80px 80px 1fr auto; }
+form.cat-auto .rows .r.log [data-km] { display: block; }
+.rows .r.dish { grid-template-columns: 1.4fr 80px 86px 1fr auto; }
+@media (max-width: 520px) {
+  .rows .r.log, form.cat-auto .rows .r.log { grid-template-columns: 1fr 1fr auto; }
+  .rows .r.log [data-t] { grid-column: 1 / -2; }
+  .rows .r.dish { grid-template-columns: 1fr 1fr auto; }
+  .rows .r.dish [data-dn], .rows .r.dish [data-dno] { grid-column: 1 / -2; }
+}
+.qform { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 10px; }
+.qform input, .qform select { width: auto; flex: 0 1 110px; min-width: 0; }
+.qform input[type="date"] { flex: 0 0 auto; }
+.qform .grow, .qform #qdName, .qform #qdNote { flex: 1 1 180px; }
+.log .lm { color: var(--muted); font-weight: 600; }
+ul.dishes { list-style: none; margin: 0; padding: 0; }
+ul.dishes li { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+ul.dishes li:first-child { border-top: 0; padding-top: 0; }
+ul.dishes .dn b { display: block; font-weight: 600; }
+ul.dishes .dn small { color: var(--muted); font-size: 13px; }
+ul.dishes .dp { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+[data-hidefor][hidden], [data-dishes][hidden] { display: none !important; }

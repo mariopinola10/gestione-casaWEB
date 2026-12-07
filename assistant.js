@@ -48,6 +48,8 @@ const FIELD_HINTS = [
   [/\bstato\b|intendi|significa|vuol dire|perch/, ['status']]
 ];
 const CAT_HINTS = [
+  [/ristorant|pizzeri|trattori|osteri|sushi|bistrot|braceri|enotec|paninotec|gelateri/, 'ristoranti'],
+  [/\b(auto|automobile|macchina|vettura)\b|tagliand|\bbollo\b|\btarga\b|pneumatic|\bgomme\b|carrozzer/, 'auto'],
   [/lampad|luce|luci|faretto|faretti|piantana|applique|neon|led\b|tubo|plafonier/, 'illuminazione'],
   [/frigo|lavastovigl|lavatric|asciugatric|forno|piano cottura|microonde|cappa|aspirapolver/, 'elettrodomestici'],
   [/idraulico|elettricista|tecnico|amministrator|vicin|portier|emergenz/, 'contatti'],
@@ -95,6 +97,8 @@ const KIND_HINTS = [
   [/\baudio\b|music|cass[ae]/, (i) => (i.tags || []).includes('audio'), 'zone audio'],
   [/\bscen[ae]\b/, (i) => (i.tags || []).includes('scene') || /^Scena|scena/i.test(i.title), 'scene'],
   [/elettrodomest/, (i) => i.cat === 'elettrodomestici', 'elettrodomestici'],
+  [/\b(auto|macchin[ae]|vettur[ae])\b|tagliand|\bbollo\b|\btarga\b/, (i) => i.cat === 'auto', 'auto'],
+  [/ristorant|pizzeri|trattori|osteri|\bpiatt|\bmangia|\bcena\b|\bpranzo\b/, (i) => i.cat === 'ristoranti', 'ristoranti'],
   [/ricamb|scort/, (i) => i.cat === 'ricambi' || !!i.spare, 'ricambi'],
   [/fornitor|negoz/, (i) => i.cat === 'fornitori', 'fornitori'],
   [/contatt|telefon|numer|tecnic|elettricist|idraulic|amministrator|emergenz/, (i) => i.cat === 'contatti' || i.cat === 'fornitori', 'contatti'],
@@ -234,6 +238,39 @@ function parseDraft(text) {
       .replace(/\bdell'/gi, ' ').replace(/\s+/g, ' ').trim();
     title = title ? title.charAt(0).toUpperCase() + title.slice(1) : 'Nuovo contatto';
   }
+  // Ristorante: nome, indirizzo, città, cucina, telefono, sito, prezzo medio
+  const ristWord = t.match(/\b(pizzeria|trattoria|osteria|sushi(?:\s?bar)?|bistrot|braceria|enoteca|paninoteca|gelateria)\b/i) || t.match(/\b(ristorante|pizzeria|trattoria|osteria|sushi(?:\s?bar)?|bistrot|braceria|enoteca|paninoteca|gelateria)\b/i);
+  if (ristWord) {
+    const rist = {};
+    const addr = t.match(/\b((?:via|viale|piazza|piazzetta|corso|vico|largo|lungomare|vicolo|strada)\s+[^,;]+)/i);
+    if (addr) rist.indirizzo = addr[1].trim();
+    const city = t.match(/\b(?:a|ad)\s+([A-Z][\w'à-ù]+(?:\s+[A-Z][\w'à-ù]+)?)/);
+    if (city) rist.citta = city[1];
+    rist.cucina = /sushi/i.test(ristWord[1]) ? 'Sushi' : ristWord[1].toLowerCase();
+    const cuc = t.match(/\b(di pesce|di carne|napoletan[ao]|giappones[ei]|cines[ei]|indian[ao]|messican[ao]|vegan[ao]|vegetarian[ao]|gourmet|romagnol[ao]|toscan[ao]|pugliese)\b/i);
+    if (cuc) rist.cucina += ' ' + cuc[1].toLowerCase();
+    if (tel) rist.telefono = tel[0].trim();
+    if (web) rist.sito = web[0];
+    const pm = t.match(/(\d+(?:[.,]\d{1,2})?)\s?(?:€|euro)\s*(?:a|per)\s*(?:persona|testa)/i);
+    if (pm) rist.prezzoMedio = `${pm[1]} €`;
+    if (/senza glutine|gluten.?free|celiac/i.test(t)) rist.senzaGlutine = 'sì, opzioni senza glutine';
+    let name = t.replace(/^(aggiungi|registra|inserisci|crea|salva|memorizza|nuovo|nuova)\s+/i, '')
+      .replace(/\b(?:https?:\/\/|www\.)\S+/gi, ' ').replace(tel ? tel[0] : /$^/, ' ')
+      .replace(/^(?:(?:il|un|una|lo|la)\s+)?(?:ristorante|pizzeria|trattoria|osteria|sushi(?:\s?bar)?|bistrot|braceria|enoteca|paninoteca|gelateria)\s*/i, '')
+      .split(/[,;]|\s+(?:a|ad|in|di|tel|telefono)\s+/i)[0].replace(/^["«']|["»']$/g, '').trim();
+    const draftR = { title: (name ? name.charAt(0).toUpperCase() + name.slice(1) : 'Nuovo ristorante').slice(0, 80), cat: 'ristoranti', room: '', rist };
+    return draftR;
+  }
+  // Auto: marca/modello, targa, km
+  if (guessCat(t) === 'auto' && !isContact && !isSupplier) {
+    const car = {};
+    const tg = t.match(/\b([A-Z]{2})\s?(\d{3})\s?([A-Z]{2})\b/); if (tg) car.targa = `${tg[1]}${tg[2]}${tg[3]}`;
+    const km = t.match(/(\d{1,3}(?:[.\s]?\d{3})+|\d+)\s?km\b/i); if (km) car.km = km[1].replace(/[.\s]/g, '');
+    const name = title.replace(/^(?:(?:l'|la|una|un)\s*)?(?:auto|automobile|macchina|vettura)\s*/i, '').replace(tg ? tg[0] : /$^/, '').trim();
+    const draftA = { title: name ? name.charAt(0).toUpperCase() + name.slice(1) : 'Nuova auto', cat: 'auto', room: '', notes: t };
+    if (Object.keys(car).length) draftA.car = car;
+    return draftA;
+  }
   const draft = { title: title.slice(0, 80), cat: isSupplier ? 'fornitori' : isContact ? 'contatti' : guessCat(t), room: isContact || isSupplier ? '' : room, notes: t };
   if (Object.keys(contact).length) draft.contact = contact;
   if (Object.keys(lamp).length) draft.lamp = lamp;
@@ -275,6 +312,11 @@ function parseDate(text) {
 }
 // campi modificabili a voce: parola → percorso
 const EDIT_FIELDS = [
+  [/\btarga/, 'car.targa', 'Targa'], [/\bkm\b|chilometr/, 'car.km', 'Km'], [/\bbollo/, 'carDue.bollo', 'Scadenza bollo'],
+  [/assicuraz/, 'carDue.assicurazione', 'Scadenza assicurazione'], [/tagliand/, 'carDue.tagliando', 'Prossimo tagliando'],
+  [/\bolio/, 'car.olio', 'Olio motore'], [/\bgomme|pneumatic/, 'car.gomme', 'Misura gomme'], [/\btelaio|\bvin\b/, 'car.telaio', 'Telaio'],
+  [/\bcucina\b/, 'rist.cucina', 'Tipo di cucina'], [/prezzo medio/, 'rist.prezzoMedio', 'Prezzo medio'], [/\bcitta\b|\bzona\b/, 'rist.citta', 'Città / zona'],
+  [/esperienz|giudizio|recension/, 'rist.esperienza', 'Esperienza'], [/\bvot|valutazion|stelle/, 'rating', 'Valutazione'],
   [/\bstanz|\bposizion/, 'room', 'Stanza'], [/\bstat[oi]\b/, 'status', 'Stato'], [/\bfornitor|negozi/, 'supplier', 'Fornitore'],
   [/\bprezz|cost/, 'price', 'Prezzo'], [/\bmarc/, 'brand', 'Marca'], [/\bmodell/, 'model', 'Modello'],
   [/\bcodic|serial|matricol|\bs\.?n\b/, 'code', 'Codice / S.N.'], [/\bscadenz/, 'expiry', 'Scadenza'], [/\bnot[ae]\b/, 'notes', 'Note'],
@@ -287,6 +329,12 @@ const EDIT_FIELDS = [
 ];
 const STATUS_WORDS = [[/\bok\b|risolt|fatto|a posto|funzion/, 'ok'], [/da fare/, 'da-fare'], [/in prova/, 'in-prova'], [/in corso/, 'in-corso'],
   [/da verificar|da controllar/, 'da-verificare'], [/da comprar|da acquistar/, 'da-comprare'], [/da render/, 'da-rendere'], [/guast|rott/, 'guasto'], [/dismess/, 'dismesso']];
+function isDatePath(p) {
+  const [g, k] = p.split('.');
+  if (!k) return g === 'date' || g === 'expiry';
+  const f = GROUPS[g] && GROUPS[g].fields.find((x) => x[0] === k);
+  return !!(f && f[3] === 'date');
+}
 function pathGet(it, p) { return p.split('.').reduce((o, k) => (o ? o[k] : undefined), it); }
 function toCampi(path, value) {
   const [a, b] = path.split('.');
@@ -305,7 +353,10 @@ function findTarget(phrase, t) {
   const deictic = /\b(quest[aoie]|quell[aoie]|su[aoie])\b/.test(norm(phrase || '')) || !tokensOf(phrase || '').length;
   if (deictic && ui.lastItems && ui.lastItems.length) return { it: ui.lastItems[0], alt: ui.lastItems.slice(1, 3) };
   const res = bestMatches(phrase || t, 3);
-  return res.length ? { it: res[0], alt: res.slice(1, 3) } : null;
+  if (!res.length) return null;
+  // auto e ristoranti: le alternative restano nella stessa categoria
+  const alt = OUT_CATS.includes(res[0].cat) ? res.slice(1).filter((i) => i.cat === res[0].cat) : res.slice(1, 3);
+  return { it: res[0], alt };
 }
 const where = (it) => `«${it.title}»${it.room ? ' (' + it.room + ')' : ''}`;
 function guidedReply(text) {
@@ -354,19 +405,27 @@ function guidedReply(text) {
       value = knownRooms().find((r) => norm(r) === m[2].trim()) || m[2].trim().replace(/^\w/, (c) => c.toUpperCase());
     } else if ((m = t.match(/^segna\s+(.+?)\s+come\s+(.+)$/))) {
       path = 'status'; label = 'Stato'; phrase = m[1]; value = m[2];
-    } else if ((m = text.trim().match(/^\S+\s+(?:il |lo |la |l'|i |gli |le )?(.+?)\s+(?:del|dello|della|dell'|dei|delle|di|al|alla|allo|per|su)\s+(.+?)\s+(?:a|in|con|come|=|:)\s+(.+)$/i))) {
+    } else if ((m = text.trim().match(/^\S+\s+(?:il |lo |la |l'|i |gli |le )?(.+?)\s+(?:(?:del|dello|della|dei|delle|di|al|alla|allo|per|su)\s+|(?:dell'|all'|sull')\s*)(.+?)\s+(?:a|in|con|come|=|:)\s+(.+)$/i))) {
       const f = EDIT_FIELDS.find(([re]) => re.test(norm(m[1])));
       if (f) { path = f[1]; label = f[2]; phrase = m[2]; value = m[3].trim(); }
     }
     if (!path) return { text: 'Non ho capito cosa modificare. Esempi:\n• cambia la stanza della vetrina in Salone\n• imposta il fornitore del rilevatore cucina a Coppola Vincenzo srl\n• segna la piantana dello studio come ok\n• sposta le luci di Natale in Salone' };
     const tg = findTarget(phrase, t);
     if (!tg) return { text: `Non ho trovato la scheda "${phrase}".` };
+    // stesso nome di campo, posto diverso a seconda della categoria
+    if (tg.it.cat === 'auto' && path === 'maint.prossima') { path = 'carDue.revisione'; label = 'Prossima revisione'; }
+    if (tg.it.cat === 'ristoranti') {
+      const RM = { 'contact.indirizzo': ['rist.indirizzo', 'Indirizzo'], 'contact.telefono': ['rist.telefono', 'Telefono'], price: ['rist.prezzoMedio', 'Prezzo medio'] };
+      if (RM[path]) [path, label] = RM[path];
+    }
+    if (path === 'rating') { const n = parseInt(value, 10); if (!(n >= 1 && n <= 5)) return { text: 'La valutazione va da 1 a 5 stelle.' }; value = n; }
+    if (path === 'car.km') value = value.replace(/[^\d]/g, '');
     if (path === 'status') { const sw = STATUS_WORDS.find(([re]) => re.test(norm(value))); if (!sw) return { text: 'Stati possibili: ok, da fare, in prova, in corso, da verificare, da comprare, da rendere, guasto, dismesso.' }; value = sw[1]; }
-    if (/date|expiry|prossima/.test(path)) { const dt = parseDate(value); if (!dt) return { text: 'Non ho capito la data: usa per esempio 15/01/2027.' }; value = dt; }
+    if (isDatePath(path)) { const dt = parseDate(value); if (!dt) return { text: 'Non ho capito la data: usa per esempio 15/01/2027.' }; value = dt; }
     if (path === 'cat') { const c = CATS.find((x) => norm(x.label).includes(norm(value)) || x.id === norm(value)); if (!c) return { text: 'Categoria non riconosciuta.' }; value = c.id; }
     const old = pathGet(tg.it, path);
     if (old && norm(String(old)) === norm(String(value))) return { text: `Nella scheda ${where(tg.it)} ${label} è già "${value}": non c'è niente da cambiare.`, items: [tg.it] };
-    const show = (v) => path === 'status' ? (statusOf(v) || {}).label || v : /date|expiry|prossima/.test(path) ? fmtDate(v) : path === 'cat' ? catOf(v).label : v;
+    const show = (v) => path === 'status' ? (statusOf(v) || {}).label || v : isDatePath(path) ? fmtDate(v) : path === 'cat' ? catOf(v).label : v;
     return { text: `Ho capito: nella scheda ${where(tg.it)} imposto ${label} = "${show(value)}"${old ? ` (adesso è "${show(old)}")` : ''}.\nCosa succederà: modifico solo questo campo.`,
       action: { tipo: 'modifica', id: tg.it.id, campi: toCampi(path, value) }, alt: tg.alt };
   }
@@ -381,11 +440,29 @@ function localReply(text) {
     const draft = parseDraft(text.replace(/^.*?\b(puoi|vorrei|voglio)\s+(aggiunger\w*|inserir\w*|registrar\w*|salvar\w*)\s*/i, 'aggiungi '));
     return { text: `Ho capito: creo una nuova scheda «${draft.title}» in ${catOf(draft.cat).label}${draft.room ? ' (' + draft.room + ')' : ''}.\nCosa succederà: la scheda viene aggiunta con i dati qui sotto; puoi anche aprirla per completarla.`, action: { tipo: 'nuova', scheda: draft } };
   }
-  if (/(intervento|ho (cambiato|sostituito|riparato|pulito|installato|montato|messo|tolto|aggiustato|controllato|verificato)|oggi ho|ieri ho|cambiat[ao] |sostituit[ao] )/.test(t)) {
-    const res = smartSearch(text, 3).items.slice(0, 3);
-    if (!res.length) return { text: 'Non ho capito a quale scheda si riferisce l\'intervento. Prova a citare la stanza o il nome della luce/apparecchio.' };
-    const date = /\bieri\b/.test(t) ? new Date(Date.now() - 864e5).toISOString().slice(0, 10) : today();
-    return { text: `Ho capito: registro un intervento sulla scheda ${where(res[0])} con data ${fmtDate(date)}.\nCosa succederà: viene aggiunto allo storico interventi.`, action: { tipo: 'intervento', id: res[0].id, testo: text.trim(), data: date }, alt: res.slice(1) };
+  if (/(intervento|ho (cambiato|sostituito|riparato|pulito|installato|montato|messo|tolto|aggiustato|controllato|verificato|fatto (il|la|lo|l'|i|le|gli))|oggi ho|ieri ho|cambiat[ao] |sostituit[ao] |siamo stati|sono stat[oa]|abbiamo (mangiato|cenato|pranzato))/.test(t)) {
+    let res = smartSearch(text, 3).items.slice(0, 3);
+    const visit = /siamo stati|sono stat[oa]|abbiamo (mangiato|cenato|pranzato)|\bcena\b|\bpranzo\b/.test(t);
+    if (visit) { const r2 = search(t.replace(/\b(siamo|sono|stat[oiae]|abbiamo|mangiato|cenato|pranzato|cena|pranzo|da|al|alla|ieri|oggi|sera)\b/g, ' '), 3, data.items.filter((i) => i.cat === 'ristoranti')); if (r2.length) res = r2; }
+    else if (/tagliand|\bbollo\b|\bgomme\b|\bolio\b|\bauto\b|macchina|revision.*auto|\bkm\b/.test(t)) {
+      const cars = data.items.filter((i) => i.cat === 'auto');
+      const r2 = search(text, 3, cars);
+      if (r2.length) res = r2; else if (cars.length) res = cars.slice(0, 3);
+    }
+    if (!res.length) return { text: 'Non ho capito a quale scheda si riferisce. Prova a citare il nome (luce, apparecchio, auto o ristorante).' };
+    const pd = parseDate(text.replace(/\d[\d.,\s]*\s?(?:km|€|euro)\b/gi, ' '));
+    let date = /\bieri\b/.test(t) ? new Date(Date.now() - 864e5).toISOString().slice(0, 10) : today();
+    if (pd && !/\bieri\b/.test(t)) {
+      const back = `${Number(pd.slice(0, 4)) - 1}${pd.slice(4)}`;   // "il 12/03" senza anno = il passato più vicino
+      date = pd <= today() ? pd : back <= today() && !/\btra\b/.test(t) ? back : today();
+    }
+    const kmM = text.match(/(\d{1,3}(?:[.\s]\d{3})+|\d{4,7})\s?km\b/i) || text.match(/\ba\s+(\d{1,3}(?:[.\s]\d{3})+|\d{4,7})\b/i);
+    const costM = text.match(/(\d+(?:[.,]\d{1,2})?)\s?(?:€|euro)/i);
+    const km = kmM ? kmM[1].replace(/[.\s]/g, '') : '', costo = costM ? `${costM[1]} €` : '';
+    const isR = res[0].cat === 'ristoranti';
+    const extra = [km ? `${Number(km).toLocaleString('it-IT')} km` : '', costo ? (isR ? 'spesa ' : 'costo ') + costo : ''].filter(Boolean).join(', ');
+    return { text: `Ho capito: registro ${isR ? 'una visita al ristorante' : 'un intervento sulla scheda'} ${where(res[0])} con data ${fmtDate(date)}${extra ? ' (' + extra + ')' : ''}.\nCosa succederà: viene aggiunto ${isR ? 'alle visite ed esperienze' : 'allo storico'}${km ? '; se i km sono più alti di quelli registrati, aggiorno anche i km dell\'auto' : ''}.`,
+      action: { tipo: 'intervento', id: res[0].id, testo: text.trim(), data: date, km, costo }, alt: res.slice(1) };
   }
   const deictic = /\b(quest[aoie]|quell[aoie]|su[aoie]|stess[ao]|lei|lui|ce l'?ha)\b/.test(t) || /^(e|ed|ma|invece)\b/.test(t);
   const clarify = /\b(intendi|significa|vuol dire|perche|cioe|spiega)/.test(t);
@@ -510,6 +587,7 @@ function sanitize(obj) {
   TOP_FIELDS.forEach((k) => { if (obj[k] != null && obj[k] !== '') out[k] = String(obj[k]).slice(0, 2000); });
   if (out.cat && !CATS.some((c) => c.id === out.cat)) out.cat = guessCat(`${out.title} ${out.notes || ''}`);
   if (out.status && !statusOf(out.status)) delete out.status;
+  const rt = parseInt(obj.rating, 10); if (rt >= 1 && rt <= 5) out.rating = rt;
   Object.entries(GROUPS).forEach(([g, def]) => {
     if (obj[g] && typeof obj[g] === 'object') {
       const o = {};
@@ -544,7 +622,12 @@ function applyAction(a) {
     data.items.push(c); persist(); return c;
   }
   if (a.tipo === 'intervento') {
-    (it.log = it.log || []).push({ date: /^\d{4}-\d{2}-\d{2}$/.test(a.data || '') ? a.data : today(), text: String(a.testo || '').slice(0, 1000) });
+    const e = { date: /^\d{4}-\d{2}-\d{2}$/.test(a.data || '') ? a.data : today(), text: String(a.testo || '').slice(0, 1000) };
+    if (a.km) e.km = String(a.km).replace(/[^\d]/g, '');
+    if (a.costo) e.cost = String(a.costo).slice(0, 30);
+    (it.log = it.log || []).push(e);
+    if (e.km) bumpKm(it, e.km, e.date);
+    if (it.cat === 'ristoranti' && (!it.rist || !it.rist.ultimaVisita || it.rist.ultimaVisita < e.date)) it.rist = { ...(it.rist || {}), ultimaVisita: e.date };
   } else if (a.tipo === 'modifica') {
     const s = sanitize(a.campi || {});
     Object.keys(GROUPS).forEach((g) => { if (s[g]) { it[g] = { ...(it[g] || {}), ...s[g] }; delete s[g]; } });
@@ -564,9 +647,9 @@ function actionPreview(a) {
   const name = it ? `${esc(it.title)}${it.room ? ' · ' + esc(it.room) : ''}` : esc(a.id);
   if (a.tipo === 'elimina') return `<b>🗑 Elimina ${name}</b>`;
   if (a.tipo === 'duplica') return `<b>⧉ Copia di ${name}</b>${kvHtml([['Nuova stanza', (a.campi && a.campi.room) || '—']])}`;
-  if (a.tipo === 'intervento') return `<b>🛠 Intervento su ${name}</b>${kvHtml([['Data', fmtDate(a.data || today())], ['Testo', a.testo]])}`;
+  if (a.tipo === 'intervento') return `<b>${it && it.cat === 'ristoranti' ? '🍴 Visita a' : '🛠 Intervento su'} ${name}</b>${kvHtml([['Data', fmtDate(a.data || today())], ['Km', a.km ? Number(a.km).toLocaleString('it-IT') : ''], ['Costo', a.costo], ['Testo', a.testo]].filter((r) => r[1]))}`;
   const s = sanitize(a.campi || {});
-  const TOPL = { title: 'Titolo', cat: 'Categoria', room: 'Stanza', brand: 'Marca', model: 'Modello', code: 'Codice / S.N.', status: 'Stato', date: 'Data', expiry: 'Scadenza', supplier: 'Fornitore', price: 'Prezzo', notes: 'Note' };
+  const TOPL = { rating: 'Valutazione', title: 'Titolo', cat: 'Categoria', room: 'Stanza', brand: 'Marca', model: 'Modello', code: 'Codice / S.N.', status: 'Stato', date: 'Data', expiry: 'Scadenza', supplier: 'Fornitore', price: 'Prezzo', notes: 'Note' };
   const fmt = (k, v) => k === 'status' ? (statusOf(v) || {}).label || v : k === 'cat' ? catOf(v).label : /^\d{4}-\d{2}-\d{2}$/.test(v) ? fmtDate(v) : v;
   const rows = Object.entries(s).flatMap(([k, v]) => typeof v === 'object'
     ? Object.entries(v).map(([kk, vv]) => [fieldLabel(k, kk), fmt(kk, vv)]) : [[TOPL[k] || k, fmt(k, v)]]);

@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.7.0';
+const APP_VERSION = '1.8.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -23,8 +23,12 @@ const CATS = [
   { id: 'istruzioni', label: 'Istruzioni operative', icon: '📋' },
   { id: 'interventi', label: 'Interventi', icon: '🛠️' },
   { id: 'strumenti', label: 'Strumenti', icon: '🧰' },
-  { id: 'note', label: 'Note', icon: '📝' }
+  { id: 'note', label: 'Note', icon: '📝' },
+  { id: 'auto', label: 'Auto', icon: '🚗' },
+  { id: 'ristoranti', label: 'Ristoranti', icon: '🍽️' }
 ];
+// Categorie "fuori casa": niente stanza, sezione a parte nella home
+const OUT_CATS = ['auto', 'ristoranti'];
 const STATUSES = [
   { id: 'ok', label: 'OK', cls: 'ok' },
   { id: 'da-fare', label: 'Da fare', cls: 'warn' },
@@ -81,7 +85,7 @@ const GROUPS = {
   contact: {
     title: 'Contatti', icon: '📇', openFor: ['fornitori', 'contatti'], showFor: ['fornitori', 'contatti'],
     fields: [['referente', 'Referente'], ['telefono', 'Telefono', '', 'tel'], ['email', 'Email', '', 'email'], ['sito', 'Sito web', 'https://…', 'url'],
-      ['indirizzo', 'Indirizzo'], ['orari', 'Orari'], ['fornisce', 'Cosa fa / cosa fornisce', 'es. elettricista, materiale elettrico, amministratore'],
+      ['indirizzo', 'Indirizzo', '', 'map'], ['orari', 'Orari'], ['fornisce', 'Cosa fa / cosa fornisce', 'es. elettricista, materiale elettrico, amministratore'],
       ['esperienza', 'Come ci siamo trovati', 'tempi, prezzi, assistenza…']]
   },
   doc: {
@@ -93,8 +97,34 @@ const GROUPS = {
     title: 'Istruzione operativa', icon: '📋', openFor: ['istruzioni'], showFor: ['istruzioni'],
     fields: [['per', 'Riferita a', '', 'item'], ['durata', 'Tempo indicativo'], ['attrezzi', 'Attrezzi e materiali'],
       ['sicurezza', 'Sicurezza e avvertenze']]
+  },
+  car: {
+    title: 'Dati auto', icon: '🚗', openFor: ['auto'], showFor: ['auto'],
+    fields: [['targa', 'Targa'], ['telaio', 'Numero di telaio (VIN)'], ['immatricolazione', 'Immatricolazione', '', 'date'],
+      ['motore', 'Motore / versione', 'es. 1.5 TSI 150 CV'], ['alimentazione', 'Alimentazione', 'benzina, diesel, ibrida…'],
+      ['km', 'Km attuali', 'es. 45000'], ['kmData', 'Km aggiornati al', '', 'date'], ['olio', 'Olio motore', 'specifica e marca'],
+      ['gomme', 'Misura gomme', 'es. 205/55 R17'], ['officina', 'Officina di fiducia'], ['note', 'Note']]
+  },
+  carDue: {
+    title: 'Scadenze auto', icon: '📅', openFor: ['auto'], showFor: ['auto'],
+    fields: [['bollo', 'Scadenza bollo', '', 'date'], ['assicurazione', 'Scadenza assicurazione', '', 'date'],
+      ['compagnia', 'Compagnia / polizza'], ['revisione', 'Prossima revisione', '', 'date'],
+      ['tagliando', 'Prossimo tagliando (data)', '', 'date'], ['tagliandoKm', 'Prossimo tagliando (km)', 'es. 60000'],
+      ['gommeCambio', 'Cambio gomme stagionale', '', 'date']]
+  },
+  rist: {
+    title: 'Ristorante', icon: '🍽️', openFor: ['ristoranti'], showFor: ['ristoranti'],
+    fields: [['indirizzo', 'Indirizzo', 'via, numero', 'map'], ['citta', 'Città / zona'], ['telefono', 'Telefono', '', 'tel'],
+      ['sito', 'Sito / menu', 'https://…', 'url'], ['prenota', 'Link prenotazione', 'TheFork, Google…', 'url'],
+      ['cucina', 'Tipo di cucina', 'pizzeria, pesce, sushi…'], ['prezzoMedio', 'Prezzo medio a persona', 'es. 35 €'],
+      ['senzaGlutine', 'Senza glutine / lattosio', 'menu dedicato, attenti alla contaminazione…'],
+      ['orari', 'Orari / giorno di chiusura'], ['ultimaVisita', 'Ultima visita', '', 'date'],
+      ['esperienza', 'Com\'è andata', 'servizio, ambiente, ci torneresti?']]
   }
 };
+// Date che generano scadenze e notifiche: [gruppo, campo, etichetta]
+const DUE_FIELDS = [['carDue', 'bollo', 'Bollo auto'], ['carDue', 'assicurazione', 'Assicurazione'], ['carDue', 'revisione', 'Revisione auto'],
+  ['carDue', 'tagliando', 'Tagliando'], ['carDue', 'gommeCambio', 'Cambio gomme']];
 const REL_LABEL = { spare: '🔁 Ricambi', doc: '📘 Manuali e documenti', howto: '📋 Istruzioni' };
 function linksOf(it) { return [...(it.links || []), ...(it.link ? [{ label: 'Link', url: it.link }] : [])].filter((l) => l.url); }
 function supplierCard(name) {
@@ -103,9 +133,26 @@ function supplierCard(name) {
 }
 const groupVisible = (g, it) => !GROUPS[g].showFor || GROUPS[g].showFor.includes(it.cat) || Object.values(it[g] || {}).some(Boolean);
 const fieldLabel = (g, k) => (GROUPS[g].fields.find((f) => f[0] === k) || [k, k])[1];
-function nextDate(it) {
-  return [it.expiry, it.maint && it.maint.prossima].filter(Boolean).sort()[0] || '';
+function datesOf(it) {
+  const out = [];
+  if (it.expiry) out.push({ d: it.expiry, label: 'Scadenza' });
+  if (it.maint && it.maint.prossima) out.push({ d: it.maint.prossima, label: it.maint.note || it.maint.frequenza || 'Revisione' });
+  DUE_FIELDS.forEach(([g, k, label]) => { if (it[g] && it[g][k]) out.push({ d: it[g][k], label }); });
+  return out.filter((x) => /^\d{4}-\d{2}-\d{2}$/.test(x.d)).sort((a, b) => a.d.localeCompare(b.d));
 }
+function nextDate(it) {
+  const f = datesOf(it)[0];
+  return f ? f.d : '';
+}
+// Sottotitolo della scheda: stanza per la casa, targa per le auto, città e cucina per i ristoranti
+function subOf(it) {
+  if (it.cat === 'auto') return [it.car && it.car.targa, [it.brand, it.model].filter(Boolean).join(' ')].filter(Boolean).join(' · ') || 'Auto';
+  if (it.cat === 'ristoranti') return [it.rist && it.rist.citta, it.rist && it.rist.cucina].filter(Boolean).join(' · ') || 'Ristorante';
+  return [it.room || 'Senza stanza', data.houses.length > 1 ? it.house : ''].filter(Boolean).join(' · ');
+}
+const sortKey = (it) => it.room || (it.rist && it.rist.citta) || '';
+const num = (v) => { const n = parseFloat(String(v || '').replace(/[^\d,.-]/g, '').replace(/\.(?=\d{3}\b)/g, '').replace(',', '.')); return isNaN(n) ? null : n; };
+const euro = (n) => n.toLocaleString('it-IT', { minimumFractionDigits: n % 1 ? 2 : 0, maximumFractionDigits: 2 }) + ' €';
 
 /* ---------- Stato ---------- */
 let data = null;      // { version, updated, houses: [], items: [] }
@@ -152,6 +199,23 @@ function normalize(d) {
   if (!Array.isArray(d.houses) || !d.houses.length) d.houses = ['Casa'];
   if (!Array.isArray(d.items)) d.items = [];
   return d;
+}
+// Schede iniziali aggiunte una sola volta (il segno resta in data.seeds, sincronizzato su GitHub)
+const SEEDS = [{
+  id: 'auto-audi-a1', cat: 'auto', title: 'Audi A1 City Carver', brand: 'Audi', model: 'A1 City Carver 35 TFSI', status: 'ok',
+  car: { motore: '1.5 TSI EVO (35 TFSI)', alimentazione: 'Benzina', olio: 'VW 508.00/509.00 · Castrol Edge 0W-20 LL IV', gomme: '205/55 R17' },
+  notes: 'Uso prevalente in autostrada, pochi km in città. Da completare: targa, telaio, km e scadenze (bollo, assicurazione, revisione, tagliando).',
+  tags: ['auto'], log: [], photos: []
+}];
+function applySeeds() {
+  data.seeds = data.seeds || [];
+  const add = SEEDS.filter((x) => !data.seeds.includes(x.id));
+  if (!add.length) return false;
+  add.forEach((x) => {
+    if (!data.items.some((i) => i.id === x.id)) data.items.push({ ...JSON.parse(JSON.stringify(x)), house: data.houses[0], updated: new Date().toISOString() });
+    data.seeds.push(x.id);
+  });
+  return true;
 }
 
 /* ---------- Persistenza locale ---------- */
@@ -235,6 +299,7 @@ async function ghPull(force = false) {
     data = normalize(remote.data);
     meta = { sha: remote.sha, dirty: false, lastSync: new Date().toISOString() };
     safeSet(LS_DATA, data); safeSet(LS_META, meta);
+    if (applySeeds()) persist();
     toast(`Scaricate ${data.items.length} schede da GitHub`);
     updateBell();
     route();
@@ -438,11 +503,11 @@ const LS_SEEN = 'casa.notif.v1';
 function notifications() {
   const out = [];
   data.items.forEach((it) => {
-    const nd = nextDate(it);
-    const d = daysTo(nd);
-    const what = (it.maint && it.maint.prossima === nd && (it.maint.note || it.maint.frequenza)) || (it.expiry === nd ? 'Scadenza' : 'Revisione');
-    if (d !== null && d < 0) out.push({ it, key: `${it.id}|${nd}`, level: 'danger', group: 'Scadute', text: `${what} · scaduta il ${fmtDate(nd)}`, d });
-    else if (d !== null && d <= 30) out.push({ it, key: `${it.id}|${nd}`, level: 'warn', group: 'Entro 30 giorni', text: `${what} · ${d === 0 ? 'oggi' : d === 1 ? 'domani' : 'tra ' + d + ' giorni'} (${fmtDate(nd)})`, d });
+    datesOf(it).forEach(({ d: nd, label: what }) => {
+      const d = daysTo(nd);
+      if (d < 0) out.push({ it, key: `${it.id}|${what}|${nd}`, level: 'danger', group: 'Scadute', text: `${what} · scaduta il ${fmtDate(nd)}`, d });
+      else if (d <= 30) out.push({ it, key: `${it.id}|${what}|${nd}`, level: 'warn', group: 'Entro 30 giorni', text: `${what} · ${d === 0 ? 'oggi' : d === 1 ? 'domani' : 'tra ' + d + ' giorni'} (${fmtDate(nd)})`, d });
+    });
     if (it.status === 'guasto') out.push({ it, key: `${it.id}|guasto`, level: 'danger', group: 'Guasti', text: 'Segnato come guasto', d: -999 });
   });
   return out.sort((a, b) => a.d - b.d);
@@ -525,7 +590,7 @@ function matches(it) {
   if (ui.q) {
     const hay = [it.title, it.brand, it.model, it.code, it.room, it.house, it.supplier, it.notes, groupText(it),
       ...linksOf(it).map((l) => `${l.label} ${l.url}`), ...(it.steps || []), ...(it.files || []).map((f) => f.name),
-      ...(it.tags || []), ...(it.specs || []).map((s) => `${s.k} ${s.v}`), ...(it.log || []).map((l) => l.text)]
+      ...(it.tags || []), ...(it.specs || []).map((s) => `${s.k} ${s.v}`), ...(it.log || []).map((l) => l.text), ...(it.dishes || []).map((x) => `${x.name} ${x.note || ''}`)]
       .join(' ').toLowerCase();
     if (!ui.q.toLowerCase().split(/\s+/).every((w) => hay.includes(w))) return false;
   }
@@ -547,7 +612,7 @@ function cardHtml(it) {
   return `<div class="card" data-id="${esc(it.id)}">
     <div class="ico">${c.icon}</div>
     <div class="body">
-      ${it.room ? `<div class="room">📍 ${esc(it.room)}${data.houses.length > 1 ? ' · ' + esc(it.house || '') : ''}</div>` : ''}
+      ${OUT_CATS.includes(it.cat) ? `<div class="room">${esc(subOf(it))}</div>` : it.room ? `<div class="room">📍 ${esc(it.room)}${data.houses.length > 1 ? ' · ' + esc(it.house || '') : ''}</div>` : ''}
       <div class="t">${esc(it.title)}</div>
       ${sub ? `<div class="s">${esc(sub)}</div>` : ''}
       <div class="meta">
@@ -564,7 +629,7 @@ function tileHtml(it, tag = '') {
   const c = catOf(it.cat);
   const st = statusOf(it.status);
   const d = daysTo(nextDate(it));
-  const sub = [it.room || 'Senza stanza', data.houses.length > 1 ? it.house : ''].filter(Boolean).join(' · ');
+  const sub = subOf(it);
   return `<div class="card itile" data-id="${esc(it.id)}">
     <span class="ti">${c.icon}</span>
     <span class="tt"><b>${esc(it.title)}</b><small>${esc(sub)}</small></span>
@@ -600,7 +665,7 @@ function renderHome() {
   const n = (f) => scope.filter(f).length;
   const openN = n((i) => OPEN_STATUSES.includes(i.status));
   const dueN = n((i) => { const d = daysTo(nextDate(i)); return d !== null && d <= 60; });
-  const rooms = [...new Set(scope.map((i) => i.room).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const rooms = [...new Set(scope.filter((i) => !OUT_CATS.includes(i.cat)).map((i) => i.room).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const tile = (href, icon, label, count, cls = '') => `<a class="tile ${cls}" href="#${href}"><span class="ti">${icon}</span><span class="tl">${esc(label)}</span><span class="tn">${count}</span></a>`;
   $('#app').innerHTML = `
     <input class="search" id="q" type="search" placeholder="Cerca in tutta la casa…" autocomplete="off">
@@ -611,8 +676,10 @@ function renderHome() {
       ${tile('/ai', '🤖', 'Assistente', '›')}
       ${tile('/cat/tutto', '🗂️', 'Tutte le schede', scope.length)}
     </div>
-    <h2 class="sect">Categorie</h2>
-    <div class="tiles">${CATS.map((c) => tile(`/cat/${c.id}`, c.icon, c.label, n((i) => i.cat === c.id), n((i) => i.cat === c.id) ? '' : 'is-empty')).join('')}</div>
+    <h2 class="sect">Casa</h2>
+    <div class="tiles">${CATS.filter((c) => !OUT_CATS.includes(c.id)).map((c) => tile(`/cat/${c.id}`, c.icon, c.label, n((i) => i.cat === c.id), n((i) => i.cat === c.id) ? '' : 'is-empty')).join('')}</div>
+    <h2 class="sect">Fuori casa</h2>
+    <div class="tiles">${CATS.filter((c) => OUT_CATS.includes(c.id)).map((c) => tile(`/cat/${c.id}`, c.icon, c.label, n((i) => i.cat === c.id))).join('')}</div>
     ${rooms.length ? `<h2 class="sect">Stanze</h2><div class="tiles rooms">${rooms.map((r) => tile(`/room/${encodeURIComponent(r)}`, '📍', r, n((i) => i.room === r))).join('')}</div>` : ''}`;
   const q = $('#q');
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && q.value.trim()) { ui.q = q.value.trim(); ui.cat = 'tutto'; ui.room = 'tutte'; go('/list'); } });
@@ -623,7 +690,7 @@ function renderHome() {
 function renderList() {
   const curCat = ui.cat === 'aperti' ? { icon: '📌', label: 'Da fare' } : ui.cat !== 'tutto' ? catOf(ui.cat) : null;
   $('#pageTitle').textContent = curCat ? `${curCat.icon} ${curCat.label}` : (ui.room !== 'tutte' ? `📍 ${ui.room}` : 'Tutte le schede');
-  const items = data.items.filter(matches).sort((a, b) => (!a.room - !b.room) || (a.room || '').localeCompare(b.room || '') || (a.title || '').localeCompare(b.title || ''));
+  const items = data.items.filter(matches).sort((a, b) => (!sortKey(a) - !sortKey(b)) || sortKey(a).localeCompare(sortKey(b)) || (a.title || '').localeCompare(b.title || ''));
   const houseScope = data.items.filter((it) => ui.house === 'tutte' || it.house === ui.house);
   const scope = houseScope.filter(inScope);
   const count = (id) => id === 'tutto' ? scope.length : id === 'aperti'
@@ -631,7 +698,7 @@ function renderList() {
     : scope.filter((i) => i.cat === id).length;
   const openN = count('aperti');
   const dueN = scope.filter((i) => { const d = daysTo(nextDate(i)); return d !== null && d <= 60; }).length;
-  const rooms = [...new Set(houseScope.map((i) => i.room).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const rooms = OUT_CATS.includes(ui.cat) ? [] : [...new Set(houseScope.filter((i) => !OUT_CATS.includes(i.cat)).map((i) => i.room).filter(Boolean))].sort((a, b) => a.localeCompare(b));
   const chips = [{ id: 'tutto', label: 'Tutto', icon: '' }, { id: 'aperti', label: 'Da fare', icon: '📌' }, ...CATS]
     .filter((c) => c.id === 'tutto' || c.id === 'aperti' || count(c.id) > 0 || ui.cat === c.id)
     .map((c) => `<button class="chip ${ui.cat === c.id ? 'active' : ''}" data-cat="${c.id}">${c.icon ? c.icon + ' ' : ''}${esc(c.label)}<span class="n">${count(c.id)}</span></button>`).join('');
@@ -676,6 +743,13 @@ function renderList() {
 function kvHtml(rows) {
   return `<dl class="kv">${rows.map(([k, v, raw]) => `<dt>${esc(k)}</dt><dd>${raw ? v : esc(v)}</dd>`).join('')}</dl>`;
 }
+// Aggiorna i km dell'auto se l'intervento riporta un valore più alto
+function bumpKm(it, km, date) {
+  const n = num(km);
+  if (it.cat !== 'auto' || n === null) return;
+  const cur = num(it.car && it.car.km);
+  if (cur === null || n >= cur) it.car = { ...(it.car || {}), km: String(Math.round(n)), kmData: date || today() };
+}
 function renderItem(id) {
   const it = data.items.find((i) => i.id === id);
   if (!it) return go('/');
@@ -692,9 +766,14 @@ function renderItem(id) {
   ].filter((r) => r[1]);
   const fmtVal = (g, k, v) => {
     const f = GROUPS[g].fields.find((x) => x[0] === k) || [];
+    const vals0 = it[g] || {};
     if (f[3] === 'date') return esc(fmtDate(v));
     if (f[3] === 'tel') return `<a href="tel:${esc(v.replace(/\s+/g, ''))}">${esc(v)}</a>`;
     if (f[3] === 'email') return `<a href="mailto:${esc(v)}">${esc(v)}</a>`;
+    if (f[3] === 'map') {
+      const q = [v, g === 'rist' && vals0.citta].filter(Boolean).join(', ');
+      return `${esc(v)} <a href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(q)}" target="_blank" rel="noopener">🗺️ Mappa ↗</a>`;
+    }
     if (f[3] === 'url') return `<a href="${esc(/^https?:/i.test(v) ? v : 'https://' + v)}" target="_blank" rel="noopener">${esc(v)} ↗</a>`;
     if (f[3] === 'item') { const t = data.items.find((i) => i.id === v); return t ? `<a href="#/item/${esc(t.id)}">${esc(t.title)}${t.room ? ' · ' + esc(t.room) : ''}</a>` : esc(v); }
     return esc(v);
@@ -720,6 +799,22 @@ function renderItem(id) {
     </div>`;
   const specs = (it.specs || []).filter((s) => s.k || s.v);
   const log = (it.log || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  const isCar = it.cat === 'auto', isRist = it.cat === 'ristoranti';
+  const dishes = it.dishes || [];
+  const dishesHtml = isRist || dishes.length ? `<div class="panel"><h2>🍝 Piatti</h2>
+      ${dishes.length ? `<ul class="dishes">${dishes.map((x, i) => `<li><div class="dn"><b>${esc(x.name)}</b>${x.note ? `<small>${esc(x.note)}</small>` : ''}</div><div class="dp">${x.price ? esc(x.price) : ''}${x.rating ? `<span class="stars">${'★'.repeat(x.rating)}${'☆'.repeat(5 - x.rating)}</span>` : ''}</div><button class="btn small" data-deldish="${i}" aria-label="Elimina piatto">✕</button></li>`).join('')}</ul>` : '<div class="hint">Nessun piatto registrato.</div>'}
+      <form id="quickDish" class="qform">
+        <input type="text" id="qdName" placeholder="Piatto (es. Carbonara senza glutine)" required>
+        <input type="text" id="qdPrice" placeholder="Prezzo" inputmode="decimal">
+        <select id="qdRating" aria-label="Voto"><option value="">Voto</option>${[5, 4, 3, 2, 1].map((n) => `<option value="${n}">${'★'.repeat(n)}</option>`).join('')}</select>
+        <input type="text" id="qdNote" placeholder="Nota (opzionale)">
+        <button class="btn primary small" type="submit">Aggiungi</button>
+      </form>
+    </div>` : '';
+  const costs = log.map((l) => num(l.cost)).filter((n) => n !== null);
+  const logTitle = isCar ? '🛠 Manutenzioni e interventi' : isRist ? '🍴 Visite ed esperienze' : '🛠 Interventi e storico';
+  const logPh = isCar ? 'Cosa è stato fatto (tagliando, gomme…)' : isRist ? 'Com\'è andata, cosa avete preso…' : 'Aggiungi intervento…';
+  const logMeta = (l) => [l.km ? `${Number(num(l.km)).toLocaleString('it-IT')} km` : '', l.cost ? (num(l.cost) !== null ? euro(num(l.cost)) : l.cost) : ''].filter(Boolean).join(' · ');
   const photos = it.photos || [];
   $('#app').innerHTML = `
     <div class="panel">
@@ -729,6 +824,7 @@ function renderItem(id) {
     </div>
     ${groupsHtml}
     ${stepsHtml}
+    ${dishesHtml}
     ${relHtml}
     ${buysHtml}
     ${linksHtml}
@@ -741,11 +837,14 @@ function renderItem(id) {
       <label class="btn small" style="display:inline-block;margin-top:8px">📷 Aggiungi foto<input type="file" id="fPhoto" accept="image/*" multiple hidden></label>
     </div>
     <div class="panel">
-      <h2>🛠 Interventi e storico</h2>
-      ${log.length ? `<ul class="log">${log.map((l) => `<li><div class="d">${esc(fmtDate(l.date))}</div>${esc(l.text)}</li>`).join('')}</ul>` : '<div class="hint">Nessun intervento registrato.</div>'}
-      <form id="quickLog" class="actions" style="align-items:center">
-        <input type="date" id="qlDate" value="${today()}" style="width:auto">
-        <input type="text" id="qlText" placeholder="Aggiungi intervento…" style="flex:1;min-width:160px">
+      <h2>${logTitle}</h2>
+      ${log.length ? `<ul class="log">${log.map((l) => `<li><div class="d">${esc(fmtDate(l.date))}${logMeta(l) ? ` · <span class="lm">${esc(logMeta(l))}</span>` : ''}</div>${esc(l.text)}</li>`).join('')}</ul>` : `<div class="hint">${isRist ? 'Nessuna visita registrata.' : 'Nessun intervento registrato.'}</div>`}
+      ${costs.length > 1 ? `<p class="hint">Totale speso: <b>${euro(costs.reduce((a, b) => a + b, 0))}</b></p>` : ''}
+      <form id="quickLog" class="qform">
+        <input type="date" id="qlDate" value="${today()}">
+        ${isCar ? '<input type="text" id="qlKm" placeholder="Km" inputmode="numeric">' : ''}
+        <input type="text" id="qlCost" placeholder="${isRist ? 'Spesa' : 'Costo'}" inputmode="decimal">
+        <input type="text" id="qlText" placeholder="${logPh}" class="grow">
         <button class="btn primary small" type="submit">Aggiungi</button>
       </form>
     </div>
@@ -788,9 +887,32 @@ function renderItem(id) {
     e.preventDefault();
     const text = $('#qlText').value.trim();
     if (!text) return;
-    (it.log = it.log || []).push({ date: $('#qlDate').value || today(), text });
+    const entry = { date: $('#qlDate').value || today(), text };
+    const km = $('#qlKm') && $('#qlKm').value.trim(), cost = $('#qlCost') && $('#qlCost').value.trim();
+    if (km) entry.km = km;
+    if (cost) entry.cost = cost;
+    (it.log = it.log || []).push(entry);
+    if (km) bumpKm(it, km, entry.date);
+    if (isRist && (!it.rist || !it.rist.ultimaVisita || it.rist.ultimaVisita < entry.date)) it.rist = { ...(it.rist || {}), ultimaVisita: entry.date };
     it.updated = new Date().toISOString(); persist(); renderItem(it.id);
   };
+  if ($('#quickDish')) $('#quickDish').onsubmit = (e) => {
+    e.preventDefault();
+    const name = $('#qdName').value.trim();
+    if (!name) return;
+    const d = { name };
+    const price = $('#qdPrice').value.trim(), rating = Number($('#qdRating').value), note = $('#qdNote').value.trim();
+    if (price) d.price = num(price) !== null && !/€/.test(price) ? euro(num(price)) : price;
+    if (rating) d.rating = rating;
+    if (note) d.note = note;
+    (it.dishes = it.dishes || []).push(d);
+    it.updated = new Date().toISOString(); persist(); renderItem(it.id);
+  };
+  $('#app').querySelectorAll('[data-deldish]').forEach((b) => b.onclick = () => {
+    const x = it.dishes[Number(b.dataset.deldish)];
+    if (!confirm(`Eliminare il piatto "${x.name}"?`)) return;
+    it.dishes.splice(Number(b.dataset.deldish), 1); it.updated = new Date().toISOString(); persist(); renderItem(it.id);
+  });
 }
 
 /* ---------- Modifica ---------- */
@@ -798,7 +920,25 @@ function rowSpec(s = { k: '', v: '' }) {
   return `<div class="r"><input placeholder="Voce (es. Potenza)" value="${esc(s.k)}" data-k><input placeholder="Valore" value="${esc(s.v)}" data-v><button type="button" class="btn small" data-rm>✕</button></div>`;
 }
 function rowLog(l = { date: today(), text: '' }) {
-  return `<div class="r log"><input type="date" value="${esc(l.date)}" data-d><input placeholder="Cosa è stato fatto" value="${esc(l.text)}" data-t><button type="button" class="btn small" data-rm>✕</button></div>`;
+  return `<div class="r log"><input type="date" value="${esc(l.date)}" data-d><input placeholder="Km" value="${esc(l.km || '')}" data-km class="only-auto" inputmode="numeric"><input placeholder="Costo" value="${esc(l.cost || '')}" data-c inputmode="decimal"><input placeholder="Cosa è stato fatto" value="${esc(l.text)}" data-t><button type="button" class="btn small" data-rm>✕</button></div>`;
+}
+function rowDish(x = { name: '', price: '', rating: '', note: '' }) {
+  return `<div class="r dish"><input placeholder="Piatto" value="${esc(x.name)}" data-dn><input placeholder="Prezzo" value="${esc(x.price || '')}" data-dp><select data-dr><option value="">Voto</option>${[5, 4, 3, 2, 1].map((n) => `<option value="${n}" ${Number(x.rating) === n ? 'selected' : ''}>${'★'.repeat(n)}</option>`).join('')}</select><input placeholder="Nota" value="${esc(x.note || '')}" data-dno><button type="button" class="btn small" data-rm>✕</button></div>`;
+}
+// Campi base da nascondere per categoria
+const HIDE_FOR = { room: OUT_CATS, house: OUT_CATS, code: OUT_CATS, brand: ['ristoranti'], supplier: ['ristoranti'], expiry: ['ristoranti'] };
+function applyCatView(cat) {
+  document.querySelectorAll('[data-hidefor]').forEach((el) => { el.hidden = el.dataset.hidefor.split(' ').includes(cat); });
+  const f = $('#f');
+  if (!f) return;
+  f.classList.toggle('cat-auto', cat === 'auto');
+  f.classList.toggle('cat-out', OUT_CATS.includes(cat));
+  const lbl = $('[data-loglabel]');
+  if (lbl) lbl.textContent = cat === 'auto' ? 'Manutenzioni e interventi' : cat === 'ristoranti' ? 'Visite ed esperienze' : 'Interventi e storico';
+  const dl = $('[data-datelabel]');
+  if (dl) dl.textContent = cat === 'auto' ? 'Data acquisto' : cat === 'ristoranti' ? 'Prima visita' : 'Data (acquisto/installazione)';
+  const ds = $('[data-dishes]');
+  if (ds && cat === 'ristoranti') ds.hidden = false;
 }
 function rowLink(l = { label: '', url: '' }) {
   return `<div class="r"><input placeholder="Descrizione (es. Manuale PDF)" value="${esc(l.label)}" data-lk><input type="url" placeholder="https://…" value="${esc(l.url)}" data-lu><button type="button" class="btn small" data-rm>✕</button></div>`;
@@ -837,24 +977,24 @@ function renderEdit(id, presetCat) {
   <form id="f" class="panel">
     <div class="field"><label>Titolo *</label><input name="title" required value="${esc(it.title)}" placeholder="es. Piantana"></div>
     <div class="row2">
-      <div class="field"><label>Stanza</label><input name="room" list="roomList" value="${esc(it.room)}" placeholder="es. Salone"><datalist id="roomList">${rooms.map((r) => `<option value="${esc(r)}">`).join('')}</datalist></div>
+      <div class="field" data-hidefor="${HIDE_FOR.room.join(' ')}"><label>Stanza</label><input name="room" list="roomList" value="${esc(it.room)}" placeholder="es. Salone"><datalist id="roomList">${rooms.map((r) => `<option value="${esc(r)}">`).join('')}</datalist></div>
       <div class="field"><label>Categoria</label><select name="cat">${opt(CATS, it.cat)}</select></div>
     </div>
     <div class="row2">
       <div class="field"><label>Stato</label><select name="status">${opt(STATUSES, it.status)}</select></div>
-      <div class="field"><label>Casa</label><select name="house">${opt(data.houses, it.house)}</select></div>
+      <div class="field" data-hidefor="${HIDE_FOR.house.join(' ')}"><label>Casa</label><select name="house">${opt(data.houses, it.house)}</select></div>
     </div>
-    <div class="row2">
+    <div class="row2" data-hidefor="${HIDE_FOR.brand.join(' ')}">
       <div class="field"><label>Marca</label><input name="brand" value="${esc(it.brand)}"></div>
       <div class="field"><label>Modello</label><input name="model" value="${esc(it.model)}"></div>
     </div>
-    <div class="field"><label>Codice / numero di serie</label><input name="code" value="${esc(it.code)}"></div>
+    <div class="field" data-hidefor="${HIDE_FOR.code.join(' ')}"><label>Codice / numero di serie</label><input name="code" value="${esc(it.code)}"></div>
     ${groupForm}
     <div class="row2">
-      <div class="field"><label>Data (acquisto/installazione)</label><input type="date" name="date" value="${esc(it.date)}"></div>
-      <div class="field"><label>Scadenza (garanzia, sostituzione…)</label><input type="date" name="expiry" value="${esc(it.expiry)}"></div>
+      <div class="field"><label data-datelabel>Data (acquisto/installazione)</label><input type="date" name="date" value="${esc(it.date)}"></div>
+      <div class="field" data-hidefor="${HIDE_FOR.expiry.join(' ')}"><label>Scadenza (garanzia, sostituzione…)</label><input type="date" name="expiry" value="${esc(it.expiry)}"></div>
     </div>
-    <div class="row2">
+    <div class="row2" data-hidefor="${HIDE_FOR.supplier.join(' ')}">
       <div class="field"><label>Fornitore / negozio</label><input name="supplier" list="supList" value="${esc(it.supplier)}"><datalist id="supList">${data.items.filter((i) => i.cat === 'fornitori').map((i) => `<option value="${esc(i.title)}">`).join('')}</datalist></div>
       <div class="field"><label>Prezzo</label><input name="price" value="${esc(it.price)}" placeholder="es. 59,40 €"></div>
     </div>
@@ -865,6 +1005,11 @@ function renderEdit(id, presetCat) {
       <h3>📋 Passaggi della procedura</h3>
       <div class="rows" id="steps">${(it.steps || []).map(rowStep).join('')}</div>
       <button type="button" class="btn small" id="addStep">＋ Passaggio</button>
+    </div>
+    <div data-dishes ${it.cat === 'ristoranti' || (it.dishes || []).length ? '' : 'hidden'}>
+      <h3>🍝 Piatti</h3>
+      <div class="rows" id="dishes">${(it.dishes || []).map(rowDish).join('')}</div>
+      <button type="button" class="btn small" id="addDish">＋ Piatto</button>
     </div>
     <h3>🔗 Collegamenti con altre schede</h3>
     <div class="relchips" id="rels">${(it.rel || []).map((id) => { const o = data.items.find((i) => i.id === id); return o ? `<span class="chip" data-relid="${esc(id)}">${esc(itemLabel(o))} <button type="button" class="x" data-rmrel aria-label="Rimuovi">✕</button></span>` : ''; }).join('')}</div>
@@ -877,7 +1022,7 @@ function renderEdit(id, presetCat) {
     <h3>Specifiche</h3>
     <div class="rows" id="specs">${(it.specs || []).map(rowSpec).join('')}</div>
     <button type="button" class="btn small" id="addSpec">＋ Specifica</button>
-    <h3>Interventi e storico</h3>
+    <h3 data-loglabel>Interventi e storico</h3>
     <div class="rows" id="logs">${(it.log || []).map(rowLog).join('')}</div>
     <button type="button" class="btn small" id="addLog">＋ Intervento</button>
     <p class="hint">Foto e allegati si aggiungono dalla scheda, dopo il salvataggio.</p>
@@ -891,7 +1036,10 @@ function renderEdit(id, presetCat) {
   $('#f [name=cat]').onchange = (e) => {
     $('#app').querySelectorAll('[data-grp]').forEach((el) => { el.hidden = !groupVisible(el.dataset.grp, { ...it, cat: e.target.value }); });
     if (e.target.value === 'istruzioni') $('[data-steps]').hidden = false;
+    applyCatView(e.target.value);
   };
+  applyCatView(it.cat);
+  $('#addDish').onclick = () => { $('#dishes').insertAdjacentHTML('beforeend', rowDish()); wireRm(); };
   $('#addSpec').onclick = () => { $('#specs').insertAdjacentHTML('beforeend', rowSpec()); wireRm(); };
   $('#addLog').onclick = () => { $('#logs').insertAdjacentHTML('beforeend', rowLog()); wireRm(); };
   const wireRel = () => $('#app').querySelectorAll('[data-rmrel]').forEach((b) => b.onclick = () => b.parentElement.remove());
@@ -928,13 +1076,29 @@ function renderEdit(id, presetCat) {
       rel: [...$('#rels').children].map((c) => c.dataset.relid).filter(Boolean),
       tags: get('tags').split(',').map((t) => t.trim()).filter(Boolean),
       specs: [...$('#specs').children].map((r) => ({ k: $('[data-k]', r).value.trim(), v: $('[data-v]', r).value.trim() })).filter((s) => s.k || s.v),
-      log: [...$('#logs').children].map((r) => ({ date: $('[data-d]', r).value, text: $('[data-t]', r).value.trim() })).filter((l) => l.text),
+      log: [...$('#logs').children].map((r) => {
+        const l = { date: $('[data-d]', r).value, text: $('[data-t]', r).value.trim() };
+        const km = $('[data-km]', r).value.trim(), c = $('[data-c]', r).value.trim();
+        if (km) l.km = km;
+        if (c) l.cost = c;
+        return l;
+      }).filter((l) => l.text),
+      dishes: [...$('#dishes').children].map((r) => {
+        const x = { name: $('[data-dn]', r).value.trim() };
+        const pr = $('[data-dp]', r).value.trim(), rt = Number($('[data-dr]', r).value), no = $('[data-dno]', r).value.trim();
+        if (pr) x.price = pr;
+        if (rt) x.rating = rt;
+        if (no) x.note = no;
+        return x;
+      }).filter((x) => x.name),
       updated: new Date().toISOString()
     });
+    if (it.cat === 'auto') (it.log || []).filter((l) => l.km).forEach((l) => bumpKm(it, l.km, l.date));
     Object.keys(GROUPS).forEach((g) => { if (!it[g]) delete it[g]; });
     delete it.link;
     if (!it.links.length) delete it.links;
     if (!it.steps.length) delete it.steps;
+    if (!it.dishes.length) delete it.dishes;
     if (!it.rel.length) delete it.rel;
     if (isNew) data.items.push(it);
     persist(); toast('Salvato'); go(`/item/${it.id}`);
@@ -1082,6 +1246,7 @@ async function init() {
   updateBell();
   setTimeout(deviceNotify, 2500);
   updateSyncBadge();
+  if (!ghConfigured() || meta.dirty) { if (applySeeds()) persist(); }
   route();
   if (ghConfigured() && !meta.dirty) ghPull(true);
   maybeAutoloadAI();
