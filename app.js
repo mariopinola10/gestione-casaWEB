@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.12.0';
+const APP_VERSION = '1.13.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -16,6 +16,8 @@ const CATS = [
   { id: 'impianti', label: 'Impianti', icon: '⚡' },
   { id: 'domotica', label: 'Domotica', icon: '🎛️' },
   { id: 'sicurezza', label: 'Sicurezza', icon: '🚨' },
+  { id: 'persiane', label: 'Persiane e tapparelle', icon: '🪟', like: 'domotica' },
+  { id: 'zanzariere', label: 'Zanzariere', icon: '🦟', like: 'impianti' },
   { id: 'contatti', label: 'Contatti', icon: '📞' },
   { id: 'fornitori', label: 'Fornitori', icon: '🏪' },
   { id: 'ricambi', label: 'Ricambi e acquisti', icon: '🔩' },
@@ -332,12 +334,21 @@ const SEEDS = [{
   notes: 'Uso prevalente in autostrada, pochi km in città. Da completare: targa, telaio, km e scadenze (bollo, assicurazione, revisione, tagliando).',
   tags: ['auto'], log: [], photos: []
 }];
+// Una volta sola: le persiane passano dalla categoria Domotica alla loro categoria
+function migratePersiane() {
+  data.seeds = data.seeds || [];
+  if (data.seeds.includes('cat-persiane-v1')) return false;
+  data.items.forEach((i) => { if (i.cat === 'domotica' && (/^\s*(persian|tapparell)/i.test(i.title || '') || /^(persiana-|scena-persiane)/.test(i.id))) { i.cat = 'persiane'; i.updated = new Date().toISOString(); } });
+  data.seeds.push('cat-persiane-v1');
+  return true;
+}
 function applySeeds() {
+  const migr = migratePersiane();
   if (!SEEDS.__extra && Array.isArray(window.EXTRA_SEEDS)) { SEEDS.push(...window.EXTRA_SEEDS); SEEDS.__extra = true; }
   data.seeds = data.seeds || [];
   const posAdded = applySeedPositions();
   const add = SEEDS.filter((x) => !data.seeds.includes(x.id));
-  if (!add.length) return posAdded;
+  if (!add.length) return posAdded || migr;
   add.forEach((x) => {
     if (!data.items.some((i) => i.id === x.id)) data.items.push({ ...JSON.parse(JSON.stringify(x)), house: data.houses[0], updated: new Date().toISOString() });
     data.seeds.push(x.id);
@@ -837,6 +848,7 @@ function renderHome() {
     </div>
     <h2 class="sect">Casa</h2>
     <div class="tiles">${CATS.filter((c) => !OUT_CATS.includes(c.id)).map((c) => tile(`/cat/${c.id}`, c.icon, c.label, n((i) => i.cat === c.id), n((i) => i.cat === c.id) ? '' : 'is-empty')).join('')}</div>
+    <div class="tiles"><a class="tile tile-add" href="#/settings" id="tNewCat"><span class="ti">➕</span><span class="tl">Nuova categoria</span></a></div>
     <h2 class="sect">Fuori casa</h2>
     <div class="tiles">${CATS.filter((c) => OUT_CATS.includes(c.id)).map((c) => tile(`/cat/${c.id}`, c.icon, c.label, n((i) => i.cat === c.id))).join('')}</div>
     ${rooms.length ? `<h2 class="sect">Stanze</h2><div class="tiles rooms">${rooms.map((r) => tile(`/room/${encodeURIComponent(r)}`, '📍', r, n((i) => i.room === r))).join('')}</div>` : ''}`;
@@ -844,6 +856,7 @@ function renderHome() {
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && q.value.trim()) { ui.q = q.value.trim(); ui.cat = 'tutto'; ui.room = 'tutte'; go('/list'); } });
   q.addEventListener('input', () => { if (q.value.trim().length >= 3) { ui.q = q.value; ui.cat = 'tutto'; ui.room = 'tutte'; go('/list'); } });
   $('#app').querySelectorAll('[data-house]').forEach((b) => b.onclick = () => { ui.house = b.dataset.house; renderHome(); });
+  $('#tNewCat').onclick = () => { ui.scrollTo = 'catsPanel'; };
 }
 
 function renderList() {
@@ -1211,7 +1224,7 @@ function renderEdit(id, presetCat) {
     <div class="field"><label>Titolo *</label><input name="title" required value="${esc(it.title)}" placeholder="es. Piantana"></div>
     <div class="row2">
       <div class="field" data-hidefor="${HIDE_FOR.room.join(' ')}"><label>Stanza</label>${roomSelectHtml(it.room)}</div>
-      <div class="field"><label>Categoria</label><select name="cat">${opt(CATS, it.cat)}</select></div>
+      <div class="field"><label>Categoria</label><select name="cat">${opt(CATS, it.cat)}<option value="__newcat">＋ Nuova categoria…</option></select></div>
     </div>
     <div class="row2">
       <div class="field"><label>Stato</label><select name="status">${opt(STATUSES, it.status)}</select></div>
@@ -1267,7 +1280,22 @@ function renderEdit(id, presetCat) {
   </form>`;
   const wireRm = () => $('#app').querySelectorAll('[data-rm]').forEach((b) => b.onclick = () => b.parentElement.remove());
   wireRm();
+  let prevCat = it.cat;
   $('#f [name=cat]').onchange = (e) => {
+    if (e.target.value === '__newcat') {
+      const label = (prompt('Nome della nuova categoria (es. Zanzariere):') || '').trim();
+      if (!label) { e.target.value = prevCat; return; }
+      let id = norm(label).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'categoria';
+      while (CATS.some((c) => c.id === id)) id += '-2';
+      const like = catBase(prevCat) || 'note';
+      data.cats = [...(Array.isArray(data.cats) ? data.cats : []), { id, label, icon: '🏷️', like, custom: true }];
+      applyCats(); persist();
+      const o = document.createElement('option'); o.value = id; o.textContent = `🏷️ ${label}`;
+      e.target.insertBefore(o, e.target.querySelector('option[value="__newcat"]'));
+      e.target.value = id;
+      toast('Categoria creata: l\'icona la cambi in ⚙️ Impostazioni → Categorie');
+    }
+    prevCat = e.target.value;
     $('#app').querySelectorAll('[data-grp]').forEach((el) => { el.hidden = !groupVisible(el.dataset.grp, { ...it, cat: e.target.value }); });
     if (e.target.value === 'istruzioni') $('[data-steps]').hidden = false;
     applyCatView(e.target.value);
@@ -1510,6 +1538,7 @@ function renderSettings() {
   };
   wireRoomsPanel(renderSettings);
   wireCatsPanel(renderSettings);
+  if (ui.scrollTo) { const el = document.getElementById(ui.scrollTo); ui.scrollTo = null; if (el) setTimeout(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60); }
   $('#app').querySelectorAll('[data-forget]').forEach((b) => b.onclick = () => {
     const L = data.learn || {};
     delete (b.dataset.forget === 't' ? L.targets : L.words)[b.dataset.k];

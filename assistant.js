@@ -57,7 +57,9 @@ const CAT_HINTS = [
   [/manual|scheda tecnica|garanzi|document/, 'manuali'],
   [/istruzion|procedur|come si/, 'istruzioni'],
   [/ricambi|comprat|acquist|ordinat|pezzo|filtro|batteri/, 'ricambi'],
-  [/persiana|tapparella|scena|crestron|home assistant|termostato|sensore/, 'domotica'],
+  [/persian|tapparell|avvolgibil/, 'persiane'],
+  [/zanzarier/, 'zanzariere'],
+  [/scena|crestron|home assistant|termostato|sensore/, 'domotica'],
   [/rilevator|allarme|estintore|antifurto|fumo/, 'sicurezza'],
   [/caldaia|termocamino|contatore|quadro|presa|prese|impianto|tubo|rubinetto|scarico/, 'impianti'],
   [/attrezz|cacciavite|trapano|tester|cercafase/, 'strumenti']
@@ -92,7 +94,8 @@ function findRoom(text) {
 /* ---------- Comprensione della domanda ---------- */
 const KIND_HINTS = [
   [/\bluc[ei]\b|lampad|illumina|faretti?|piantan/, (i) => i.cat === 'illuminazione', 'luci'],
-  [/persian|tapparell/, (i) => (i.tags || []).includes('persiane'), 'persiane'],
+  [/persian|tapparell/, (i) => i.cat === 'persiane' || (i.tags || []).includes('persiane'), 'persiane'],
+  [/zanzarier/, (i) => i.cat === 'zanzariere', 'zanzariere'],
   [/\btv\b|televis/, (i) => (i.tags || []).includes('tv'), 'TV'],
   [/\baudio\b|music|cass[ae]/, (i) => (i.tags || []).includes('audio'), 'zone audio'],
   [/\bscen[ae]\b/, (i) => (i.tags || []).includes('scene') || /^Scena|scena/i.test(i.title), 'scene'],

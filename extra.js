@@ -176,7 +176,7 @@ function applySeedPositions() {
 }
 function mapKind(it) {
   if (it.cat === 'illuminazione') return 'luci';
-  if (/persian/i.test(it.title) || (it.ctrl && /persian/i.test(it.ctrl.tipo || ''))) return 'persiane';
+  if (it.cat === 'persiane' || /persian/i.test(it.title) || (it.ctrl && /persian/i.test(it.ctrl.tipo || ''))) return 'persiane';
   return 'altro';
 }
 // filtro: luci, persiane oppure la categoria dell'oggetto
@@ -201,7 +201,6 @@ function dotClass(it) {
   const st = it.status && it.status !== 'ok' ? ` st-${it.status}` : '';
   return `k-${k}${st}`;
 }
-const MAP_PATH = 'files/_mappa/piantina.jpg';
 let mapUrlCache = null;
 async function mapImageSrc() {
   if (!data.map || !data.map.img) return '';
@@ -215,22 +214,35 @@ async function uploadMapImage(file) {
   toast('Carico la piantina…');
   const dataUrl = await resizeImage(file);
   if (ghConfigured()) {
-    let sha;
-    try { const m = await fetch(`${ghUrlFor(MAP_PATH)}?${ghRef()}`, { headers: ghHeaders() }); if (m.ok) sha = (await m.json()).sha; } catch { /* nuovo file */ }
-    const r = await fetch(ghUrlFor(MAP_PATH), {
-      method: 'PUT', headers: { ...ghHeaders(), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: 'Piantina della casa', content: dataUrl.split(',')[1], branch: cfg.branch || 'main', ...(sha ? { sha } : {}) })
+    // file nuovo a ogni caricamento: niente "sha" da recuperare, nessun conflitto con la cache del browser
+    const path = `files/_mappa/piantina-${Date.now()}.jpg`;
+    const r = await fetch(ghUrlFor(path), {
+      method: 'PUT', cache: 'no-store', headers: { ...ghHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'Piantina della casa', content: dataUrl.split(',')[1], branch: cfg.branch || 'main' })
     });
     if (!r.ok) throw await ghError(r);
-    photoCache.set(MAP_PATH, dataUrl);
-    mapUrlCache = { path: MAP_PATH, url: dataUrl };
-    data.map = { ...(data.map || {}), img: { path: MAP_PATH }, updated: new Date().toISOString() };
+    const old = data.map && data.map.img && data.map.img.path;
+    photoCache.set(path, dataUrl);
+    mapUrlCache = { path, url: dataUrl };
+    data.map = { ...(data.map || {}), img: { path }, updated: new Date().toISOString() };
+    if (old && old !== path) deleteGhFileQuiet(old, 'Rimossa piantina precedente');
   } else {
     data.map = { ...(data.map || {}), img: { data: dataUrl }, updated: new Date().toISOString() };
   }
   applySeedPositions();
   persist();
   toast('Piantina salvata');
+}
+// cancellazione "silenziosa": se non riesce il vecchio file resta, ma non blocca nulla
+async function deleteGhFileQuiet(path, message) {
+  try {
+    const m = await fetch(`${ghUrlFor(path)}?${ghRef()}&t=${Date.now()}`, { headers: ghHeaders(), cache: 'no-store' });
+    if (!m.ok) return;
+    const { sha } = await m.json();
+    if (!sha) return;
+    await fetch(ghUrlFor(path), { method: 'DELETE', headers: { ...ghHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message, sha, branch: cfg.branch || 'main' }) });
+  } catch { /* ignora */ }
 }
 
 function renderMap() {
