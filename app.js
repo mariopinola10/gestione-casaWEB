@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.11.1';
+const APP_VERSION = '1.12.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -29,6 +29,17 @@ const CATS = [
 ];
 // Categorie "fuori casa": niente stanza, sezione a parte nella home
 const OUT_CATS = ['auto', 'ristoranti'];
+// Categorie personalizzabili: data.cats = [{ id, label, icon, like, custom, hidden }] sovrascrive o aggiunge
+const BASE_CATS = CATS.map((c) => ({ ...c }));
+function applyCats() {
+  const over = Array.isArray(data.cats) ? data.cats : [];
+  const list = BASE_CATS.map((c) => ({ ...c, ...(over.find((o) => o.id === c.id) || {}), custom: false }));
+  over.filter((o) => o.custom && !BASE_CATS.some((c) => c.id === o.id)).forEach((o) => list.push({ ...o }));
+  CATS.length = 0;
+  list.forEach((c) => CATS.push(c));
+}
+// categoria "modello" da cui una categoria personalizzata eredita i campi (es. Zanzariere come Impianti)
+function catBase(id) { const c = CATS.find((x) => x.id === id); return (c && c.like) || id; }
 const STATUSES = [
   { id: 'ok', label: 'OK', cls: 'ok' },
   { id: 'da-fare', label: 'Da fare', cls: 'warn' },
@@ -131,7 +142,7 @@ function supplierCard(name) {
   const n = (name || '').trim().toLowerCase();
   return n ? data.items.find((i) => i.cat === 'fornitori' && i.title.trim().toLowerCase() === n) : null;
 }
-const groupVisible = (g, it) => !GROUPS[g].showFor || GROUPS[g].showFor.includes(it.cat) || Object.values(it[g] || {}).some(Boolean);
+const groupVisible = (g, it) => !GROUPS[g].showFor || GROUPS[g].showFor.includes(catBase(it.cat)) || Object.values(it[g] || {}).some(Boolean);
 const fieldLabel = (g, k) => (GROUPS[g].fields.find((f) => f[0] === k) || [k, k])[1];
 function datesOf(it) {
   const out = [];
@@ -415,6 +426,7 @@ async function ghPull(force = false) {
     data = normalize(remote.data);
     meta = { sha: remote.sha, dirty: false, lastSync: new Date().toISOString() };
     safeSet(LS_DATA, data); safeSet(LS_META, meta);
+    applyCats();
     if (applySeeds()) persist();
     toast(`Scaricate ${data.items.length} schede da GitHub`);
     updateBell();
@@ -768,11 +780,34 @@ function relationsOf(it) {
   });
   const sup = supplierCard(it.supplier) || supplierCard(it.lamp && it.lamp.fornitore);
   if (sup) add(sup, 'Fornitore');
+  // interventi: l'oggetto mostra chi ci ha lavorato, il fornitore mostra gli oggetti su cui è intervenuto
+  (it.log || []).forEach((l) => { const p = byItem(resolveBy(l.by)); if (p) add(p, 'Intervento di'); });
+  if (isPerson(it)) worksBy(it).forEach(({ it: x }) => add(x, 'Intervento'));
   if (it.cat === 'fornitori') {
     const n = it.title.trim().toLowerCase();
     data.items.forEach((i) => { if ([i.supplier, i.lamp && i.lamp.fornitore].some((x) => x && x.trim().toLowerCase() === n)) add(i, 'Acquisto'); });
   }
   return [...out.values()];
+}
+// Chi ha fatto un intervento: id di una scheda Fornitori/Contatti, oppure un nome libero
+const isPerson = (i) => i.cat === 'fornitori' || i.cat === 'contatti';
+function resolveBy(txt) {
+  const t = String(txt || '').trim();
+  if (!t) return '';
+  const n = t.toLowerCase();
+  const p = data.items.find((i) => isPerson(i) && (i.id === t || i.title.trim().toLowerCase() === n));
+  return p ? p.id : t;
+}
+function byItem(by) { return by ? data.items.find((i) => i.id === by && isPerson(i)) : null; }
+function byName(by) { const p = byItem(by); return p ? p.title : by || ''; }
+function byHtml(by) { const p = byItem(by); return p ? `<a href="#/item/${esc(p.id)}">👷 ${esc(p.title)}</a>` : by ? `👷 ${esc(by)}` : ''; }
+function peopleDatalist() { return `<datalist id="peopleList">${data.items.filter(isPerson).map((i) => `<option value="${esc(i.title)}">`).join('')}</datalist>`; }
+// tutti gli interventi fatti da un fornitore/contatto, su qualsiasi scheda
+function worksBy(person) {
+  const n = person.title.trim().toLowerCase();
+  const out = [];
+  data.items.forEach((i) => (i.log || []).forEach((l) => { if (l.by && (l.by === person.id || String(l.by).trim().toLowerCase() === n)) out.push({ it: i, l }); }));
+  return out.sort((a, b) => (b.l.date || '').localeCompare(a.l.date || ''));
 }
 function itemLabel(i) { return `${i.title} · ${i.room || catOf(i.cat).label}`; }
 
@@ -947,15 +982,22 @@ function renderItem(id) {
   const logPh = isCar ? 'Cosa è stato fatto (tagliando, gomme…)' : isRist ? 'Com\'è andata, cosa avete preso…' : 'Aggiungi intervento…';
   const logMeta = (l) => [l.km ? `${Number(num(l.km)).toLocaleString('it-IT')} km` : '', l.cost ? (num(l.cost) !== null ? euro(num(l.cost)) : l.cost) : ''].filter(Boolean).join(' · ');
   const logHtml = panel('log', logTitle, `
-      ${log.length ? `<ul class="log">${log.map((l) => `<li><div class="d">${esc(fmtDate(l.date))}${logMeta(l) ? ` · <span class="lm">${esc(logMeta(l))}</span>` : ''}</div>${esc(l.text)}</li>`).join('')}</ul>` : hint(isRist ? 'Nessuna visita registrata.' : 'Nessun intervento registrato.')}
+      ${log.length ? `<ul class="log">${log.map((l) => `<li><div class="d">${esc(fmtDate(l.date))}${logMeta(l) ? ` · <span class="lm">${esc(logMeta(l))}</span>` : ''}${l.by ? ` · <span class="lby">${byHtml(resolveBy(l.by))}</span>` : ''}</div>${esc(l.text)}</li>`).join('')}</ul>` : hint(isRist ? 'Nessuna visita registrata.' : 'Nessun intervento registrato.')}
       ${costs.length > 1 ? `<p class="hint">Totale speso: <b>${euro(costs.reduce((a, b) => a + b, 0))}</b></p>` : ''}
       <form id="quickLog" class="qform">
         <input type="date" id="qlDate" value="${today()}">
         ${isCar ? '<input type="text" id="qlKm" placeholder="Km" inputmode="numeric">' : ''}
         <input type="text" id="qlCost" placeholder="${isRist ? 'Spesa' : 'Costo'}" inputmode="decimal">
         <input type="text" id="qlText" placeholder="${logPh}" class="grow">
+        ${isRist || isPerson(it) ? '' : `<input type="text" id="qlBy" placeholder="Chi l'ha fatto (fornitore)" list="peopleList">${peopleDatalist()}`}
         <button class="btn primary small" type="submit">Aggiungi</button>
       </form>`);
+  // Fornitore o contatto: lavori fatti sugli oggetti di casa
+  const works = isPerson(it) ? worksBy(it) : [];
+  const worksHtml = isPerson(it) ? panel('works', '🛠 Interventi eseguiti in casa', works.length
+    ? `<ul class="log works">${works.map(({ it: x, l }) => `<li><div class="d">${esc(fmtDate(l.date))}${logMeta(l) ? ` · <span class="lm">${esc(logMeta(l))}</span>` : ''}</div><a href="#/item/${esc(x.id)}"><b>${catOf(x.cat).icon} ${esc(x.title)}</b>${x.room ? ' · ' + esc(x.room) : ''}</a><div>${esc(l.text)}</div></li>`).join('')}</ul>
+       ${works.some(({ l }) => num(l.cost) !== null) ? `<p class="hint">Totale: <b>${euro(works.map(({ l }) => num(l.cost)).filter((n) => n !== null).reduce((a, b) => a + b, 0))}</b> in ${works.length} interventi</p>` : ''}`
+    : hint('Nessun intervento registrato. Quando aggiungi un intervento su un oggetto, scrivi questo nome nel campo «Chi l\'ha fatto».')) : '';
 
   // 📝 Note
   const notesHtml = panel('notes', '📝 Note', it.notes ? `<div class="notes">${esc(it.notes)}</div>` : hint('Nessuna nota. Aggiungila da ✏️ Modifica.'));
@@ -1011,7 +1053,7 @@ function renderItem(id) {
       ${kvHtml(rows)}
       ${mapMini}
     </section>
-    ${elecHtml}${autoHtml}${mediaHtml}${logHtml}${notesHtml}${procHtml}
+    ${elecHtml}${autoHtml}${worksHtml}${mediaHtml}${logHtml}${notesHtml}${procHtml}
     ${otherHtml}${dishesHtml}${specsHtml}${linksHtml}${relHtml}
     <div class="actionbar">
       <button class="btn primary" id="bEdit">✏️ Modifica</button>
@@ -1074,6 +1116,8 @@ function renderItem(id) {
     const km = $('#qlKm') && $('#qlKm').value.trim(), cost = $('#qlCost') && $('#qlCost').value.trim();
     if (km) entry.km = km;
     if (cost) entry.cost = cost;
+    const by = $('#qlBy') && resolveBy($('#qlBy').value);
+    if (by) entry.by = by;
     (it.log = it.log || []).push(entry);
     if (km) bumpKm(it, km, entry.date);
     if (isRist && (!it.rist || !it.rist.ultimaVisita || it.rist.ultimaVisita < entry.date)) it.rist = { ...(it.rist || {}), ultimaVisita: entry.date };
@@ -1103,7 +1147,7 @@ function rowSpec(s = { k: '', v: '' }) {
   return `<div class="r"><input placeholder="Voce (es. Potenza)" value="${esc(s.k)}" data-k><input placeholder="Valore" value="${esc(s.v)}" data-v><button type="button" class="btn small" data-rm>✕</button></div>`;
 }
 function rowLog(l = { date: today(), text: '' }) {
-  return `<div class="r log"><input type="date" value="${esc(l.date)}" data-d><input placeholder="Km" value="${esc(l.km || '')}" data-km class="only-auto" inputmode="numeric"><input placeholder="Costo" value="${esc(l.cost || '')}" data-c inputmode="decimal"><input placeholder="Cosa è stato fatto" value="${esc(l.text)}" data-t><button type="button" class="btn small" data-rm>✕</button></div>`;
+  return `<div class="r log"><input type="date" value="${esc(l.date)}" data-d><input placeholder="Km" value="${esc(l.km || '')}" data-km class="only-auto" inputmode="numeric"><input placeholder="Costo" value="${esc(l.cost || '')}" data-c inputmode="decimal"><input placeholder="Cosa è stato fatto" value="${esc(l.text)}" data-t><input placeholder="Chi (fornitore)" value="${esc(byName(l.by))}" data-by list="peopleList"><button type="button" class="btn small" data-rm>✕</button></div>`;
 }
 function rowDish(x = { name: '', price: '', rating: '', note: '' }) {
   return `<div class="r dish"><input placeholder="Piatto" value="${esc(x.name)}" data-dn><input placeholder="Prezzo" value="${esc(x.price || '')}" data-dp><select data-dr><option value="">Voto</option>${[5, 4, 3, 2, 1].map((n) => `<option value="${n}" ${Number(x.rating) === n ? 'selected' : ''}>${'★'.repeat(n)}</option>`).join('')}</select><input placeholder="Nota" value="${esc(x.note || '')}" data-dno><button type="button" class="btn small" data-rm>✕</button></div>`;
@@ -1157,7 +1201,7 @@ function renderEdit(id, presetCat) {
   const groupForm = Object.entries(GROUPS).map(([g, def]) => {
     const vals = it[g] || {};
     const hasVals = Object.values(vals).some(Boolean);
-    return `<details class="grp" data-grp="${g}" ${hasVals || def.openFor.includes(it.cat) ? 'open' : ''} ${groupVisible(g, it) ? '' : 'hidden'}>
+    return `<details class="grp" data-grp="${g}" ${hasVals || def.openFor.includes(catBase(it.cat)) ? 'open' : ''} ${groupVisible(g, it) ? '' : 'hidden'}>
       <summary>${def.icon} ${esc(def.title)}</summary>
       <div class="grid2">${def.fields.map((f) => `<div class="field"><label>${esc(f[1])}</label>${fieldInput(g, f, vals[f[0]])}</div>`).join('')}</div>
     </details>`;
@@ -1213,7 +1257,7 @@ function renderEdit(id, presetCat) {
     <div class="rows" id="specs">${(it.specs || []).map(rowSpec).join('')}</div>
     <button type="button" class="btn small" id="addSpec">＋ Specifica</button>
     <h3 data-loglabel>Interventi e storico</h3>
-    <div class="rows" id="logs">${(it.log || []).map(rowLog).join('')}</div>
+    <div class="rows" id="logs">${(it.log || []).map(rowLog).join('')}</div>${peopleDatalist()}
     <button type="button" class="btn small" id="addLog">＋ Intervento</button>
     <p class="hint">Foto e allegati si aggiungono dalla scheda, dopo il salvataggio.</p>
     <div class="actions">
@@ -1270,7 +1314,8 @@ function renderEdit(id, presetCat) {
       specs: [...$('#specs').children].map((r) => ({ k: $('[data-k]', r).value.trim(), v: $('[data-v]', r).value.trim() })).filter((s) => s.k || s.v),
       log: [...$('#logs').children].map((r) => {
         const l = { date: $('[data-d]', r).value, text: $('[data-t]', r).value.trim() };
-        const km = $('[data-km]', r).value.trim(), c = $('[data-c]', r).value.trim();
+        const km = $('[data-km]', r).value.trim(), c = $('[data-c]', r).value.trim(), by = resolveBy($('[data-by]', r).value);
+        if (by) l.by = by;
         if (km) l.km = km;
         if (c) l.cost = c;
         return l;
@@ -1367,6 +1412,7 @@ function renderSettings() {
         : '<p class="hint">Niente per ora. Nell\'assistente scrivi per esempio: "quando dico funzionante intendo OK". Impara anche da solo quando scegli una delle alternative che ti propone.</p>';
     })()}
   </div>
+  ${catsPanelHtml()}
   ${roomsPanelHtml()}
   <div class="panel">
     <h2>Case</h2>
@@ -1463,6 +1509,7 @@ function renderSettings() {
     await removePassword(); toast('Password disattivata'); renderSettings();
   };
   wireRoomsPanel(renderSettings);
+  wireCatsPanel(renderSettings);
   $('#app').querySelectorAll('[data-forget]').forEach((b) => b.onclick = () => {
     const L = data.learn || {};
     delete (b.dataset.forget === 't' ? L.targets : L.words)[b.dataset.k];
@@ -1487,6 +1534,7 @@ async function init() {
   updateBell();
   setTimeout(deviceNotify, 2500);
   updateSyncBadge();
+  applyCats();
   if (!ghConfigured() || meta.dirty) { if (applySeeds()) persist(); }
   route();
   if (ghConfigured() && !meta.dirty) ghPull(true);

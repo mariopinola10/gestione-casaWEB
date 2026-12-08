@@ -174,12 +174,23 @@ function applySeedPositions() {
   data.seeds.push('pos-ha-v1');
   return true;
 }
-const MAP_FILTERS = [['tutto', 'Tutto'], ['luci', '💡 Luci'], ['persiane', 'Persiane'], ['altro', '🧩 Altro']];
 function mapKind(it) {
   if (it.cat === 'illuminazione') return 'luci';
   if (/persian/i.test(it.title) || (it.ctrl && /persian/i.test(it.ctrl.tipo || ''))) return 'persiane';
   return 'altro';
 }
+// filtro: luci, persiane oppure la categoria dell'oggetto
+const filterKey = (it) => (mapKind(it) === 'altro' ? it.cat : mapKind(it));
+function mapFilters() {
+  const keys = new Set(data.items.filter((i) => i.pos).map(filterKey));
+  const out = [['tutto', 'Tutto', '']];
+  if (keys.has('luci')) out.push(['luci', catOf('illuminazione').label, catOf('illuminazione').icon]);
+  if (keys.has('persiane')) out.push(['persiane', 'Persiane', 'svg']);
+  CATS.forEach((c) => { if (keys.has(c.id) && c.id !== 'illuminazione') out.push([c.id, c.label, c.icon]); });
+  return out;
+}
+// categorie che non hanno senso sulla piantina
+const noMapCats = () => ['contatti', 'fornitori', 'manuali', 'istruzioni', 'interventi', 'note', ...OUT_CATS];
 // Icona del segnaposto: tapparella disegnata per le persiane, icona della categoria per il resto
 const SHADE_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="3" y="2.5" width="18" height="3" rx="1" fill="currentColor"/><path d="M5 7.5h14M5 10.5h14M5 13.5h14M5 16.5h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M12 18.5v3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
 function dotIcon(it) {
@@ -237,17 +248,18 @@ function renderMap() {
   }
   const editing = !!ui.mapEdit || !!ui.placeId;
   const placing = ui.placeId && data.items.find((i) => i.id === ui.placeId);
-  const visible = data.items.filter((i) => i.pos && (ui.mapFilter === 'tutto' || mapKind(i) === ui.mapFilter));
-  const unplaced = data.items.filter((i) => !i.pos && !OUT_CATS.includes(i.cat) && ['illuminazione', 'domotica', 'impianti', 'sicurezza', 'elettrodomestici'].includes(i.cat));
+  if (ui.mapFilter !== 'tutto' && !mapFilters().some(([k]) => k === ui.mapFilter)) ui.mapFilter = 'tutto';
+  const visible = data.items.filter((i) => i.pos && (ui.mapFilter === 'tutto' || filterKey(i) === ui.mapFilter));
+  const unplaced = data.items.filter((i) => !i.pos && !noMapCats().includes(i.cat)).sort((a, b) => catOf(a.cat).label.localeCompare(catOf(b.cat).label) || (a.title || '').localeCompare(b.title || ''));
   $('#app').innerHTML = `
     <div class="mapbar">
-      <div class="chips">${MAP_FILTERS.map(([k, l]) => `<button class="chip ${ui.mapFilter === k ? 'active' : ''}" data-mf="${k}">${k === 'persiane' ? `<span class="chipsvg">${SHADE_SVG}</span> ` : ''}${l}</button>`).join('')}</div>
+      <div class="chips">${mapFilters().map(([k, l, ic]) => `<button class="chip ${ui.mapFilter === k ? 'active' : ''}" data-mf="${esc(k)}">${ic === 'svg' ? `<span class="chipsvg">${SHADE_SVG}</span> ` : ic ? ic + ' ' : ''}${esc(l)}</button>`).join('')}</div>
       <button class="btn small ${editing ? 'primary' : ''}" id="bMapEdit">${editing ? '✔ Fine' : '✋ Sposta punti'}</button>
     </div>
     ${editing ? `<div class="mapedit">
       ${placing ? `<b>📍 Tocca la mappa dove si trova «${esc(placing.title)}»${placing.room ? ' · ' + esc(placing.room) : ''}</b> <button class="btn tiny" id="bCancelPlace">Annulla</button>`
         : `<span class="hint">Trascina i punti per spostarli. Per aggiungerne uno:</span>
-           <select id="selPlace"><option value="">Scegli una scheda senza posizione (${unplaced.length})…</option>${unplaced.map((i) => `<option value="${esc(i.id)}">${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}</option>`).join('')}</select>`}
+           <select id="selPlace"><option value="">Scegli una scheda senza posizione (${unplaced.length})…</option>${unplaced.map((i) => `<option value="${esc(i.id)}">${catOf(i.cat).icon} ${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}</option>`).join('')}</select>`}
     </div>` : ''}
     <div class="mapwrap ${editing ? 'editing' : ''} ${placing ? 'placing' : ''}" id="mapWrap">
       <img id="mapImg" alt="Piantina della casa">
@@ -360,5 +372,93 @@ function wireEditMap(it) {
   $('#emapClear').onclick = () => {
     ui.editPos = null; dot.classList.add('unplaced'); dot.style.left = '50%'; dot.style.top = '50%';
     $('#emapXY').textContent = 'verrà tolto dalla mappa al salvataggio'; $('#emapClear').hidden = true;
+  };
+}
+
+
+/* ---------- Categorie personalizzabili (Impostazioni) ---------- */
+const ICON_CHOICES = ['💡', '🏮', '🕯️', '🧊', '🔌', '⚡', '🔋', '🎛️', '📡', '📺', '🔊', '🚨', '🧯', '🔥', '❄️', '🌡️', '💧', '🚿', '🛁', '🚽', '🪟', '🚪', '🦟', '🕸️', '🪴', '🌿', '🧹', '🧺', '🛏️', '🛋️', '🪑', '🍳', '☕', '🧰', '🔧', '🔩', '🪛', '🧱', '🎨', '📦', '🔑', '🔒', '📷', '🖨️', '💻', '📱', '🐾', '🚲', '🏊', '⛱️', '📘', '📋', '📝', '🏷️', '⭐'];
+function catsSave(mut) {
+  const over = Array.isArray(data.cats) ? data.cats.map((c) => ({ ...c })) : [];
+  mut(over);
+  data.cats = over;
+  applyCats(); persist();
+}
+function catOverride(over, id) {
+  let o = over.find((x) => x.id === id);
+  if (!o) { o = { id }; over.push(o); }
+  return o;
+}
+function catsPanelHtml() {
+  const count = (id) => data.items.filter((i) => i.cat === id).length;
+  const likeOpts = (sel) => BASE_CATS.filter((c) => !OUT_CATS.includes(c.id)).map((c) => `<option value="${c.id}" ${c.id === sel ? 'selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('');
+  return `<div class="panel" id="catsPanel">
+    <h2>🗂️ Categorie</h2>
+    <p class="hint">Tocca l'icona per cambiarla: è la stessa che vedi in home, nelle schede e sulla mappa. Le categorie nuove usano i campi della categoria che scegli come «modello».</p>
+    <ul class="catlist">${CATS.map((c) => `<li data-cid="${esc(c.id)}">
+      <button type="button" class="caticon" data-cicon="${esc(c.id)}" aria-label="Cambia icona">${c.icon}</button>
+      <input class="catlabel" data-clabel="${esc(c.id)}" value="${esc(c.label)}" aria-label="Nome categoria">
+      <span class="hint">${count(c.id)}</span>
+      ${c.custom ? `<select class="catlike" data-clike="${esc(c.id)}" aria-label="Campi come">${likeOpts(c.like)}</select><button type="button" class="btn tiny danger" data-cdel="${esc(c.id)}" aria-label="Elimina">✕</button>` : ''}
+    </li>`).join('')}</ul>
+    <form id="fCat" class="qform">
+      <button type="button" class="caticon" id="newCatIcon" data-cicon="__new">🏷️</button>
+      <input id="newCatName" placeholder="Nuova categoria (es. Zanzariere)" class="grow">
+      <select id="newCatLike" aria-label="Campi come">${likeOpts('impianti')}</select>
+      <button class="btn small primary" type="submit">Aggiungi</button>
+    </form>
+    <div class="iconpick" id="iconPick" hidden>
+      <div class="ipgrid">${ICON_CHOICES.map((e) => `<button type="button" data-pick="${e}">${e}</button>`).join('')}</div>
+      <div class="qform"><input id="ipCustom" placeholder="…o incolla un'altra emoji" maxlength="8" class="grow"><button type="button" class="btn small" id="ipOk">Usa</button><button type="button" class="btn small" id="ipClose">Chiudi</button></div>
+    </div>
+  </div>`;
+}
+function wireCatsPanel(rerender) {
+  const P = $('#catsPanel');
+  if (!P) return;
+  const pick = $('#iconPick');
+  let target = null;
+  const choose = (emoji) => {
+    if (!emoji) return;
+    pick.hidden = true;
+    if (target === '__new') { $('#newCatIcon').textContent = emoji; return; }
+    catsSave((over) => { catOverride(over, target).icon = emoji; });
+    rerender();
+  };
+  P.querySelectorAll('[data-cicon]').forEach((b) => b.onclick = () => {
+    target = b.dataset.cicon; pick.hidden = false;
+    b.closest('li, form').after(pick);
+    $('#ipCustom').value = '';
+  });
+  pick.querySelectorAll('[data-pick]').forEach((b) => b.onclick = () => choose(b.dataset.pick));
+  $('#ipOk').onclick = () => choose($('#ipCustom').value.trim());
+  $('#ipClose').onclick = () => { pick.hidden = true; };
+  P.querySelectorAll('[data-clabel]').forEach((inp) => inp.onchange = () => {
+    const v = inp.value.trim(); if (!v) return;
+    catsSave((over) => { catOverride(over, inp.dataset.clabel).label = v; });
+    toast('Nome aggiornato');
+  });
+  P.querySelectorAll('[data-clike]').forEach((sel) => sel.onchange = () => { catsSave((over) => { catOverride(over, sel.dataset.clike).like = sel.value; }); toast('Campi aggiornati'); });
+  P.querySelectorAll('[data-cdel]').forEach((b) => b.onclick = () => {
+    const id = b.dataset.cdel, c = catOf(id);
+    const n = data.items.filter((i) => i.cat === id).length;
+    if (n) {
+      const dest = c.like || 'note';
+      if (!confirm(`«${c.label}» ha ${n} schede: le sposto in «${catOf(dest).label}» ed elimino la categoria?`)) return;
+      data.items.forEach((i) => { if (i.cat === id) { i.cat = dest; i.updated = new Date().toISOString(); } });
+    } else if (!confirm(`Eliminare la categoria «${c.label}»?`)) return;
+    catsSave((over) => { const k = over.findIndex((x) => x.id === id); if (k >= 0) over.splice(k, 1); });
+    rerender();
+  });
+  $('#fCat').onsubmit = (e) => {
+    e.preventDefault();
+    const label = $('#newCatName').value.trim();
+    if (!label) return;
+    let id = norm(label).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'categoria';
+    while (CATS.some((c) => c.id === id)) id += '-2';
+    const icon = $('#newCatIcon').textContent.trim() || '🏷️';
+    catsSave((over) => { over.push({ id, label, icon, like: $('#newCatLike').value, custom: true }); });
+    toast(`Categoria «${label}» aggiunta`);
+    rerender();
   };
 }

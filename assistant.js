@@ -486,7 +486,7 @@ function statusFrom(s) {
 function fits(it, path) {
   const g = path.split('.')[0];
   if (!path.includes('.') || !GROUPS[g]) return true;
-  return !GROUPS[g].showFor || GROUPS[g].showFor.includes(it.cat) || Object.values(it[g] || {}).some(Boolean);
+  return !GROUPS[g].showFor || GROUPS[g].showFor.includes(catBase(it.cat)) || Object.values(it[g] || {}).some(Boolean);
 }
 function askStatus(it, word) {
   ui.pending = { kind: 'value', path: 'status', label: 'Stato', id: it.id, word: word ? word.trim().toLowerCase() : '' };
@@ -672,9 +672,16 @@ function localReply(text) {
     const costM = text.match(/(\d+(?:[.,]\d{1,2})?)\s?(?:€|euro)/i);
     const km = kmM ? kmM[1].replace(/[.\s]/g, '') : '', costo = costM ? `${costM[1]} €` : '';
     const isR = res[0].cat === 'ristoranti';
+    // chi l'ha fatto: "fatto da Coppola", "è venuto l'elettricista Rossi"… cerca il nome tra fornitori e contatti
+    const who = isR ? null : data.items.filter((i) => (i.cat === 'fornitori' || i.cat === 'contatti')).find((p) => {
+      const words = tokensOf(p.title).filter((w) => w.length >= 4 && !/^(srl|spa|snc|sas|vincenzo|giuseppe|antonio|mario)$/.test(w));
+      return words.length && words.some((w) => new RegExp(`\\b${w}`).test(t));
+    });
+    if (who) res = res.filter((r) => r.id !== who.id).concat([]);
     const extra = [km ? `${Number(km).toLocaleString('it-IT')} km` : '', costo ? (isR ? 'spesa ' : 'costo ') + costo : ''].filter(Boolean).join(', ');
-    return { text: `Ho capito: registro ${isR ? 'una visita al ristorante' : 'un intervento sulla scheda'} ${where(res[0])} con data ${fmtDate(date)}${extra ? ' (' + extra + ')' : ''}.\nCosa succederà: viene aggiunto ${isR ? 'alle visite ed esperienze' : 'allo storico'}${km ? '; se i km sono più alti di quelli registrati, aggiorno anche i km dell\'auto' : ''}.`,
-      action: { tipo: 'intervento', id: res[0].id, testo: text.trim(), data: date, km, costo }, alt: res.slice(1) };
+    if (!res.length) return { text: 'Non ho capito su quale oggetto è stato fatto l\'intervento.' };
+    return { text: `Ho capito: registro ${isR ? 'una visita al ristorante' : 'un intervento sulla scheda'} ${where(res[0])} con data ${fmtDate(date)}${extra ? ' (' + extra + ')' : ''}${who ? `, fatto da ${who.title}` : ''}.\nCosa succederà: viene aggiunto ${isR ? 'alle visite ed esperienze' : 'allo storico'}${who ? ` e compare anche nella scheda di ${who.title}` : ''}${km ? '; se i km sono più alti di quelli registrati, aggiorno anche i km dell\'auto' : ''}.`,
+      action: { tipo: 'intervento', id: res[0].id, testo: text.trim(), data: date, km, costo, by: who ? who.id : '' }, alt: res.slice(1) };
   }
   const deictic = /\b(quest[aoie]|quell[aoie]|su[aoie]|stess[ao]|lei|lui|ce l'?ha)\b/.test(t) || /^(e|ed|ma|invece)\b/.test(t);
   const clarify = /\b(intendi|significa|vuol dire|perche|cioe|spiega)/.test(t);
@@ -842,6 +849,7 @@ function applyAction(a) {
     const e = { date: /^\d{4}-\d{2}-\d{2}$/.test(a.data || '') ? a.data : today(), text: String(a.testo || '').slice(0, 1000) };
     if (a.km) e.km = String(a.km).replace(/[^\d]/g, '');
     if (a.costo) e.cost = String(a.costo).slice(0, 30);
+    if (a.by) e.by = String(a.by).slice(0, 80);
     (it.log = it.log || []).push(e);
     if (e.km) bumpKm(it, e.km, e.date);
     if (it.cat === 'ristoranti' && (!it.rist || !it.rist.ultimaVisita || it.rist.ultimaVisita < e.date)) it.rist = { ...(it.rist || {}), ultimaVisita: e.date };
@@ -866,7 +874,7 @@ function actionPreview(a) {
   const name = it ? `${esc(it.title)}${it.room ? ' · ' + esc(it.room) : ''}` : esc(a.id);
   if (a.tipo === 'elimina') return `<b>🗑 Elimina ${name}</b>`;
   if (a.tipo === 'duplica') return `<b>⧉ Copia di ${name}</b>${kvHtml([['Nuova stanza', (a.campi && a.campi.room) || '—']])}`;
-  if (a.tipo === 'intervento') return `<b>${it && it.cat === 'ristoranti' ? '🍴 Visita a' : '🛠 Intervento su'} ${name}</b>${kvHtml([['Data', fmtDate(a.data || today())], ['Km', a.km ? Number(a.km).toLocaleString('it-IT') : ''], ['Costo', a.costo], ['Testo', a.testo]].filter((r) => r[1]))}`;
+  if (a.tipo === 'intervento') return `<b>${it && it.cat === 'ristoranti' ? '🍴 Visita a' : '🛠 Intervento su'} ${name}</b>${kvHtml([['Data', fmtDate(a.data || today())], ['Km', a.km ? Number(a.km).toLocaleString('it-IT') : ''], ['Costo', a.costo], ['Fatto da', a.by ? byName(a.by) : ''], ['Testo', a.testo]].filter((r) => r[1]))}`;
   const s = sanitize(a.campi || {});
   const TOPL = { rating: 'Valutazione', title: 'Titolo', cat: 'Categoria', room: 'Stanza', brand: 'Marca', model: 'Modello', code: 'Codice / S.N.', status: 'Stato', date: 'Data', expiry: 'Scadenza', supplier: 'Fornitore', price: 'Prezzo', notes: 'Note' };
   const fmt = (k, v) => k === 'status' ? (statusOf(v) || {}).label || v : k === 'cat' ? catOf(v).label : /^\d{4}-\d{2}-\d{2}$/.test(v) ? fmtDate(v) : v;

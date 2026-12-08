@@ -963,3 +963,21 @@ ul.roomlist .ra { display: flex; gap: 4px; }
 .mapwrap.emap { max-width: 520px; margin: 8px 0; }
 .mdot.unplaced { outline: 3px dashed var(--accent); outline-offset: 3px; animation: pulse 1.4s ease-in-out infinite; }
 .mpop[hidden] { display: none !important; }
+
+/* ---------- Categorie e interventi fornitori (v1.12) ---------- */
+ul.catlist { list-style: none; margin: 0 0 10px; padding: 0; }
+ul.catlist li { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+ul.catlist li:first-child { border-top: 0; }
+.caticon { width: 40px; height: 40px; border-radius: 10px; border: 1px solid var(--line); background: var(--card-alt); font-size: 20px; cursor: pointer; flex: 0 0 auto; }
+.caticon:hover { border-color: var(--accent); }
+.catlabel { flex: 1 1 140px; min-width: 0; }
+.catlike { width: auto; flex: 0 1 170px; }
+.iconpick { border: 1px solid var(--line); border-radius: var(--radius-sm); padding: 10px; margin: 6px 0 10px; background: var(--card); box-shadow: var(--shadow); }
+.ipgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(40px, 1fr)); gap: 4px; margin-bottom: 8px; }
+.ipgrid button { font-size: 22px; height: 40px; border: 0; background: transparent; border-radius: 8px; cursor: pointer; }
+.ipgrid button:hover { background: var(--accent-soft); }
+.log .lby a { font-weight: 600; }
+ul.works li a { display: block; margin: 2px 0; }
+.rows .r.log [data-by] { grid-column: 1 / -2; }
+.catlabel, .catlike { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--card); color: var(--text); font: inherit; }
+.catlabel:focus, .catlike:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
