@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.13.1';
+const APP_VERSION = '1.13.2';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';

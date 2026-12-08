@@ -280,6 +280,8 @@ function renderMap() {
     </div>
     <p class="hint">${visible.length} punti sulla mappa · tocca un punto per aprire la scheda${editing ? '' : ' · ✋ Sposta punti per modificarli'}.</p>
     <div class="actions">
+      ${(ui.posUndo || []).length ? `<button type="button" class="btn small" id="bUndoPos">↶ Annulla spostamento (${ui.posUndo.length})</button>` : ''}
+      <button type="button" class="btn small" id="bResetPos">↺ Ripristina posizioni della plancia HA</button>
       <label class="btn small">🔄 Cambia piantina<input type="file" id="fMap" accept="image/*" hidden></label>
     </div>`;
   mapImageSrc().then((s) => { const im = $('#mapImg'); if (im && s) im.src = s; }).catch((e) => toast(e.message));
@@ -290,11 +292,29 @@ function renderMap() {
   if ($('#bCancelPlace')) $('#bCancelPlace').onclick = () => { ui.placeId = null; renderMap(); };
   if ($('#selPlace')) $('#selPlace').onchange = (e) => { ui.placeId = e.target.value || null; renderMap(); };
   $('#fMap').onchange = async (e) => { const f = e.target.files[0]; if (!f) return; try { await uploadMapImage(f); renderMap(); } catch (err) { toast(err.message); } };
+  if ($('#bUndoPos')) $('#bUndoPos').onclick = () => {
+    const u = ui.posUndo.pop();
+    const it = u && data.items.find((i) => i.id === u.id);
+    if (it) { if (u.pos) it.pos = u.pos; else delete it.pos; it.updated = new Date().toISOString(); persist(); toast(`↶ ${it.title} rimessa dov'era`); }
+    renderMap();
+  };
+  $('#bResetPos').onclick = () => {
+    const ids = Object.keys(SEED_POS).filter((id) => data.items.some((i) => i.id === id));
+    if (!confirm(`Rimetto i ${ids.length} punti (luci e persiane) nelle posizioni della plancia Home Assistant (casanotte)?\n\nI punti che hai aggiunto tu restano dove sono.`)) return;
+    ui.posUndo = ui.posUndo || [];
+    ids.forEach((id) => {
+      const it = data.items.find((i) => i.id === id);
+      ui.posUndo.push({ id, pos: it.pos ? { ...it.pos } : null });
+      const [x, y] = SEED_POS[id]; it.pos = { x, y }; it.updated = new Date().toISOString();
+    });
+    persist(); toast(`↺ ${ids.length} punti ripristinati`); renderMap();
+  };
 
   // posizionamento di una scheda: tocco sulla mappa
   wrap.addEventListener('click', (e) => {
     if (!placing || e.target.closest('[data-dot]')) return;
     const p = pct(e);
+    (ui.posUndo = ui.posUndo || []).push({ id: placing.id, pos: placing.pos ? { ...placing.pos } : null });
     placing.pos = p; placing.updated = new Date().toISOString();
     persist(); toast(`📍 ${placing.title} posizionata`);
     const back = placing.id; ui.placeId = null;
@@ -312,8 +332,9 @@ function renderMap() {
         d.onpointermove = (ev) => { moved = true; const p = pct(ev); d.style.left = p.x + '%'; d.style.top = p.y + '%'; };
         d.onpointerup = (ev) => {
           d.onpointermove = d.onpointerup = null; d.classList.remove('drag');
-          if (moved) { it.pos = pct(ev); it.updated = new Date().toISOString(); persist(); }
-          else if (confirm(`Togliere «${it.title}» dalla mappa?`)) { delete it.pos; persist(); renderMap(); }
+          const before = it.pos ? { ...it.pos } : null;
+          if (moved) { (ui.posUndo = ui.posUndo || []).push({ id: it.id, pos: before }); it.pos = pct(ev); it.updated = new Date().toISOString(); persist(); renderMap(); }
+          else if (confirm(`Togliere «${it.title}» dalla mappa?`)) { (ui.posUndo = ui.posUndo || []).push({ id: it.id, pos: before }); delete it.pos; persist(); renderMap(); }
         };
       };
     } else {
