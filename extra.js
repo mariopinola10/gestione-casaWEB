@@ -174,11 +174,16 @@ function applySeedPositions() {
   data.seeds.push('pos-ha-v1');
   return true;
 }
-const MAP_FILTERS = [['tutto', 'Tutto'], ['luci', '💡 Luci'], ['persiane', '🪟 Persiane'], ['altro', '🧩 Altro']];
+const MAP_FILTERS = [['tutto', 'Tutto'], ['luci', '💡 Luci'], ['persiane', 'Persiane'], ['altro', '🧩 Altro']];
 function mapKind(it) {
   if (it.cat === 'illuminazione') return 'luci';
   if (/persian/i.test(it.title) || (it.ctrl && /persian/i.test(it.ctrl.tipo || ''))) return 'persiane';
   return 'altro';
+}
+// Icona del segnaposto: tapparella disegnata per le persiane, icona della categoria per il resto
+const SHADE_SVG = '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><rect x="3" y="2.5" width="18" height="3" rx="1" fill="currentColor"/><path d="M5 7.5h14M5 10.5h14M5 13.5h14M5 16.5h14" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M12 18.5v3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg>';
+function dotIcon(it) {
+  return mapKind(it) === 'persiane' ? `<span class="svg">${SHADE_SVG}</span>` : `<span>${catOf(it.cat).icon}</span>`;
 }
 function dotClass(it) {
   const k = mapKind(it);
@@ -236,7 +241,7 @@ function renderMap() {
   const unplaced = data.items.filter((i) => !i.pos && !OUT_CATS.includes(i.cat) && ['illuminazione', 'domotica', 'impianti', 'sicurezza', 'elettrodomestici'].includes(i.cat));
   $('#app').innerHTML = `
     <div class="mapbar">
-      <div class="chips">${MAP_FILTERS.map(([k, l]) => `<button class="chip ${ui.mapFilter === k ? 'active' : ''}" data-mf="${k}">${l}</button>`).join('')}</div>
+      <div class="chips">${MAP_FILTERS.map(([k, l]) => `<button class="chip ${ui.mapFilter === k ? 'active' : ''}" data-mf="${k}">${k === 'persiane' ? `<span class="chipsvg">${SHADE_SVG}</span> ` : ''}${l}</button>`).join('')}</div>
       <button class="btn small ${editing ? 'primary' : ''}" id="bMapEdit">${editing ? '✔ Fine' : '✋ Sposta punti'}</button>
     </div>
     ${editing ? `<div class="mapedit">
@@ -246,7 +251,7 @@ function renderMap() {
     </div>` : ''}
     <div class="mapwrap ${editing ? 'editing' : ''} ${placing ? 'placing' : ''}" id="mapWrap">
       <img id="mapImg" alt="Piantina della casa">
-      ${visible.map((i) => `<button class="mdot ${dotClass(i)} ${ui.focusId === i.id ? 'focus' : ''}" data-dot="${esc(i.id)}" style="left:${i.pos.x}%;top:${i.pos.y}%" title="${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}" aria-label="${esc(i.title)}"><span>${catOf(i.cat).icon}</span></button>`).join('')}
+      ${visible.map((i) => `<button class="mdot ${dotClass(i)} ${ui.focusId === i.id ? 'focus' : ''}" data-dot="${esc(i.id)}" style="left:${i.pos.x}%;top:${i.pos.y}%" title="${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}" aria-label="${esc(i.title)}">${dotIcon(i)}</button>`).join('')}
       <div class="mpop" id="mapPop" hidden></div>
     </div>
     <p class="hint">${visible.length} punti sulla mappa · tocca un punto per aprire la scheda${editing ? '' : ' · ✋ Sposta punti per modificarli'}.</p>
@@ -301,11 +306,59 @@ function renderMap() {
       };
     }
   });
-  if (!editing) wrap.addEventListener('click', (e) => { if (!e.target.closest('[data-dot]') && !e.target.closest('#mapPop')) pop.hidden = true; });
+  if (ui._mapOutside) document.removeEventListener('click', ui._mapOutside, true);
+  ui._mapOutside = (e) => {
+    if (!document.body.contains(pop)) { document.removeEventListener('click', ui._mapOutside, true); ui._mapOutside = null; return; }
+    if (!pop.hidden && !e.target.closest('#mapPop') && !e.target.closest('[data-dot]')) pop.hidden = true;
+  };
+  document.addEventListener('click', ui._mapOutside, true);
   if (ui.focusId) {
     const f = data.items.find((i) => i.id === ui.focusId);
     ui.focusId = null;
     const d = f && wrap.querySelector(`[data-dot="${f.id}"]`);
     if (d) setTimeout(() => d.click(), 50);
   }
+}
+
+
+/* ---------- Posizione sulla mappa dentro «Modifica» ---------- */
+// Restituisce l'HTML del riquadro; la posizione scelta sta in ui.editPos (undefined = invariata, null = tolta)
+function editMapHtml(it) {
+  if (OUT_CATS.includes(it.cat)) return '';
+  if (!data.map || !data.map.img) {
+    return `<div class="emap-box" data-emap><h3>📍 Posizione sulla mappa</h3><p class="hint">Prima carica la piantina dalla pagina <a href="#/mappa">🗺️ Mappa</a>, poi qui potrai trascinare il segnaposto.</p></div>`;
+  }
+  const p = it.pos;
+  return `<div class="emap-box" data-emap>
+    <h3>📍 Posizione sulla mappa</h3>
+    <p class="hint" id="emapHint">${p ? 'Trascina il segnaposto per spostarlo, oppure tocca la mappa nel punto giusto.' : 'Trascina il segnaposto 👇 sulla mappa, oppure tocca direttamente il punto giusto.'}</p>
+    <div class="mapwrap emap editing" id="emapWrap">
+      <img id="emapImg" alt="Piantina">
+      <span class="mdot ${dotClass(it)} ${p ? '' : 'unplaced'}" id="emapDot" style="left:${p ? p.x : 50}%;top:${p ? p.y : 50}%">${dotIcon(it)}</span>
+    </div>
+    <div class="actions"><button type="button" class="btn small" id="emapClear" ${p ? '' : 'hidden'}>✕ Togli dalla mappa</button><span class="hint" id="emapXY">${p ? `x ${p.x}% · y ${p.y}%` : 'non ancora posizionato'}</span></div>
+  </div>`;
+}
+function wireEditMap(it) {
+  ui.editPos = undefined;
+  const wrap = $('#emapWrap');
+  if (!wrap) return;
+  mapImageSrc().then((s) => { const im = $('#emapImg'); if (im && s) im.src = s; }).catch(() => {});
+  const dot = $('#emapDot');
+  const pct = (e) => { const r = wrap.getBoundingClientRect(); return { x: +Math.min(100, Math.max(0, (e.clientX - r.left) / r.width * 100)).toFixed(1), y: +Math.min(100, Math.max(0, (e.clientY - r.top) / r.height * 100)).toFixed(1) }; };
+  const set = (p) => {
+    ui.editPos = p; dot.style.left = p.x + '%'; dot.style.top = p.y + '%'; dot.classList.remove('unplaced');
+    $('#emapXY').textContent = `x ${p.x}% · y ${p.y}%`; $('#emapClear').hidden = false;
+    $('#emapHint').textContent = 'Posizione scelta: viene salvata quando premi Salva.';
+  };
+  dot.onpointerdown = (e) => {
+    e.preventDefault(); dot.setPointerCapture(e.pointerId); dot.classList.add('drag');
+    dot.onpointermove = (ev) => { const p = pct(ev); dot.style.left = p.x + '%'; dot.style.top = p.y + '%'; };
+    dot.onpointerup = (ev) => { dot.onpointermove = dot.onpointerup = null; dot.classList.remove('drag'); set(pct(ev)); };
+  };
+  wrap.addEventListener('click', (e) => { if (e.target !== dot && !dot.contains(e.target)) set(pct(e)); });
+  $('#emapClear').onclick = () => {
+    ui.editPos = null; dot.classList.add('unplaced'); dot.style.left = '50%'; dot.style.top = '50%';
+    $('#emapXY').textContent = 'verrà tolto dalla mappa al salvataggio'; $('#emapClear').hidden = true;
+  };
 }

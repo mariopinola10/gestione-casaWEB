@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.11.0';
+const APP_VERSION = '1.11.1';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -1200,6 +1200,7 @@ function renderEdit(id, presetCat) {
       <div class="rows" id="dishes">${(it.dishes || []).map(rowDish).join('')}</div>
       <button type="button" class="btn small" id="addDish">＋ Piatto</button>
     </div>
+    ${editMapHtml(it)}
     <h3>🔗 Collegamenti con altre schede</h3>
     <div class="relchips" id="rels">${(it.rel || []).map((id) => { const o = data.items.find((i) => i.id === id); return o ? `<span class="chip" data-relid="${esc(id)}">${esc(itemLabel(o))} <button type="button" class="x" data-rmrel aria-label="Rimuovi">✕</button></span>` : ''; }).join('')}</div>
     <div class="relpick"><input id="relIn" list="relList" placeholder="Cerca una scheda da collegare…" autocomplete="off"><button type="button" class="btn small" id="addRel">＋ Collega</button>
@@ -1229,6 +1230,7 @@ function renderEdit(id, presetCat) {
   };
   applyCatView(it.cat);
   wireRoomSelect();
+  wireEditMap(it);
   $('#addDish').onclick = () => { $('#dishes').insertAdjacentHTML('beforeend', rowDish()); wireRm(); };
   $('#addSpec').onclick = () => { $('#specs').insertAdjacentHTML('beforeend', rowSpec()); wireRm(); };
   $('#addLog').onclick = () => { $('#logs').insertAdjacentHTML('beforeend', rowLog()); wireRm(); };
@@ -1284,6 +1286,8 @@ function renderEdit(id, presetCat) {
       updated: new Date().toISOString()
     });
     if (it.cat === 'auto') (it.log || []).filter((l) => l.km).forEach((l) => bumpKm(it, l.km, l.date));
+    if (ui.editPos) it.pos = ui.editPos; else if (ui.editPos === null) delete it.pos;
+    ui.editPos = undefined;
     Object.keys(GROUPS).forEach((g) => { if (!it[g]) delete it[g]; });
     delete it.link;
     if (!it.links.length) delete it.links;

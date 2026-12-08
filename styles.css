@@ -955,3 +955,11 @@ ul.roomlist .ra { display: flex; gap: 4px; }
   .mdot { width: 24px; height: 24px; font-size: 12px; border-width: 1.5px; }
   .mpop { min-width: 150px; max-width: 200px; font-size: 13px; }
 }
+.mdot .svg { display: grid; place-items: center; color: #fff; pointer-events: none; }
+.mdot.k-persiane { color: #fff; }
+.chipsvg { display: inline-grid; vertical-align: -2px; color: #4caf50; }
+.emap-box { margin: 14px 0; }
+.emap-box h3 { margin: 0 0 4px; }
+.mapwrap.emap { max-width: 520px; margin: 8px 0; }
+.mdot.unplaced { outline: 3px dashed var(--accent); outline-offset: 3px; animation: pulse 1.4s ease-in-out infinite; }
+.mpop[hidden] { display: none !important; }
