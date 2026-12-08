@@ -190,6 +190,12 @@ function relevantFields(q, it) {
     if (GROUPS[p]) { Object.entries(it[p] || {}).forEach(([k, v]) => out.push([label(`${p}.${k}`), (GROUPS[p].fields.find((f) => f[0] === k) || [])[3] === 'date' ? fmtDate(v) : v])); return; }
     const v = getPath(it, p); if (v) out.push([label(p), /expiry|prossima/.test(p) ? fmtDate(v) : v]);
   });
+  // dati tecnici (specs) il cui nome o valore contiene una parola della domanda: "ip del mc2e", "cresnet", "0x3c"
+  const words = tokensOf(q).filter((w) => w.length >= 2);
+  (it.specs || []).forEach((sp) => {
+    const hay = norm(`${sp.k} ${sp.v}`);
+    if (words.some((w) => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(norm(sp.k)) || (/^(0x[0-9a-f]+|\d+(\.\d+)*)$/.test(w) && hay.includes(w)))) out.unshift([sp.k, sp.v]);
+  });
   if (!out.length) {
     [['Apparecchio', it.fixture && it.fixture.apparecchio], ['Modello', [it.brand, it.model].filter(Boolean).join(' ')],
       ['Lampadina', it.lamp && [it.lamp.attuale, it.lamp.attacco].filter(Boolean).join(' · ')], ['Comando', it.ctrl && it.ctrl.tipo],

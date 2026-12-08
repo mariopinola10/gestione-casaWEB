@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.9.0';
+const APP_VERSION = '1.10.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -322,6 +322,7 @@ const SEEDS = [{
   tags: ['auto'], log: [], photos: []
 }];
 function applySeeds() {
+  if (!SEEDS.__extra && Array.isArray(window.EXTRA_SEEDS)) { SEEDS.push(...window.EXTRA_SEEDS); SEEDS.__extra = true; }
   data.seeds = data.seeds || [];
   const add = SEEDS.filter((x) => !data.seeds.includes(x.id));
   if (!add.length) return false;
