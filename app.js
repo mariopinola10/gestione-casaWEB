@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.13.0';
+const APP_VERSION = '1.13.1';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -856,7 +856,7 @@ function renderHome() {
   q.addEventListener('keydown', (e) => { if (e.key === 'Enter' && q.value.trim()) { ui.q = q.value.trim(); ui.cat = 'tutto'; ui.room = 'tutte'; go('/list'); } });
   q.addEventListener('input', () => { if (q.value.trim().length >= 3) { ui.q = q.value; ui.cat = 'tutto'; ui.room = 'tutte'; go('/list'); } });
   $('#app').querySelectorAll('[data-house]').forEach((b) => b.onclick = () => { ui.house = b.dataset.house; renderHome(); });
-  $('#tNewCat').onclick = () => { ui.scrollTo = 'catsPanel'; };
+  $('#tNewCat').onclick = (e) => { e.preventDefault(); openCatDialog().then((cat) => { if (cat) renderHome(); }); };
 }
 
 function renderList() {
@@ -1283,17 +1283,16 @@ function renderEdit(id, presetCat) {
   let prevCat = it.cat;
   $('#f [name=cat]').onchange = (e) => {
     if (e.target.value === '__newcat') {
-      const label = (prompt('Nome della nuova categoria (es. Zanzariere):') || '').trim();
-      if (!label) { e.target.value = prevCat; return; }
-      let id = norm(label).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'categoria';
-      while (CATS.some((c) => c.id === id)) id += '-2';
-      const like = catBase(prevCat) || 'note';
-      data.cats = [...(Array.isArray(data.cats) ? data.cats : []), { id, label, icon: '🏷️', like, custom: true }];
-      applyCats(); persist();
-      const o = document.createElement('option'); o.value = id; o.textContent = `🏷️ ${label}`;
-      e.target.insertBefore(o, e.target.querySelector('option[value="__newcat"]'));
-      e.target.value = id;
-      toast('Categoria creata: l\'icona la cambi in ⚙️ Impostazioni → Categorie');
+      const sel = e.target;
+      sel.value = prevCat;
+      openCatDialog({ like: catBase(prevCat) }).then((cat) => {
+        if (!cat) return;
+        const o = document.createElement('option'); o.value = cat.id; o.textContent = `${cat.icon} ${cat.label}`;
+        sel.insertBefore(o, sel.querySelector('option[value="__newcat"]'));
+        sel.value = cat.id; prevCat = cat.id;
+        sel.dispatchEvent(new Event('change'));
+      });
+      return;
     }
     prevCat = e.target.value;
     $('#app').querySelectorAll('[data-grp]').forEach((el) => { el.hidden = !groupVisible(el.dataset.grp, { ...it, cat: e.target.value }); });

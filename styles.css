@@ -983,3 +983,17 @@ ul.works li a { display: block; margin: 2px 0; }
 .catlabel:focus, .catlike:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
 .tile.tile-add { border-style: dashed; background: transparent; color: var(--muted); }
 .tile.tile-add:hover { color: var(--accent); border-color: var(--accent); }
+
+/* ---------- Finestra nuova categoria ---------- */
+.modal { position: fixed; inset: 0; z-index: 95; background: rgba(0, 0, 0, .45); display: grid; place-items: center; padding: 12px; overflow-y: auto; }
+.modalbox { width: 100%; max-width: 460px; background: var(--card); border-radius: var(--radius); box-shadow: var(--shadow-lg); padding: 18px; display: flex; flex-direction: column; gap: 8px; max-height: calc(100vh - 24px); overflow-y: auto; }
+.modalbox h2 { margin: 0 0 4px; font-size: 19px; }
+.modalbox .lbl { font-weight: 600; font-size: 13px; margin-top: 6px; }
+.modalbox input, .modalbox select { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius-sm); font: inherit; background: var(--card); color: var(--text); }
+.modalbox .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.cdpreview { display: flex; align-items: center; gap: 14px; }
+.caticon.big { width: 52px; height: 52px; font-size: 28px; display: grid; place-items: center; cursor: default; }
+.cdmap { position: relative; width: 70px; height: 52px; border-radius: 10px; background: #10141a; }
+.cdmap .mdot { left: 50%; top: 50%; }
+.ipgrid button.sel { background: var(--accent-soft); outline: 2px solid var(--accent); }
+.modalbox .actions { position: sticky; bottom: -18px; background: var(--card); padding: 10px 0 4px; margin-bottom: -4px; border-top: 1px solid var(--line); }

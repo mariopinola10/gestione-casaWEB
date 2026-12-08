@@ -413,12 +413,7 @@ function catsPanelHtml() {
       <span class="hint">${count(c.id)}</span>
       ${c.custom ? `<select class="catlike" data-clike="${esc(c.id)}" aria-label="Campi come">${likeOpts(c.like)}</select><button type="button" class="btn tiny danger" data-cdel="${esc(c.id)}" aria-label="Elimina">✕</button>` : ''}
     </li>`).join('')}</ul>
-    <form id="fCat" class="qform">
-      <button type="button" class="caticon" id="newCatIcon" data-cicon="__new">🏷️</button>
-      <input id="newCatName" placeholder="Nuova categoria (es. Zanzariere)" class="grow">
-      <select id="newCatLike" aria-label="Campi come">${likeOpts('impianti')}</select>
-      <button class="btn small primary" type="submit">Aggiungi</button>
-    </form>
+    <button type="button" class="btn primary small" id="bNewCat">➕ Nuova categoria</button>
     <div class="iconpick" id="iconPick" hidden>
       <div class="ipgrid">${ICON_CHOICES.map((e) => `<button type="button" data-pick="${e}">${e}</button>`).join('')}</div>
       <div class="qform"><input id="ipCustom" placeholder="…o incolla un'altra emoji" maxlength="8" class="grow"><button type="button" class="btn small" id="ipOk">Usa</button><button type="button" class="btn small" id="ipClose">Chiudi</button></div>
@@ -433,7 +428,6 @@ function wireCatsPanel(rerender) {
   const choose = (emoji) => {
     if (!emoji) return;
     pick.hidden = true;
-    if (target === '__new') { $('#newCatIcon').textContent = emoji; return; }
     catsSave((over) => { catOverride(over, target).icon = emoji; });
     rerender();
   };
@@ -462,15 +456,58 @@ function wireCatsPanel(rerender) {
     catsSave((over) => { const k = over.findIndex((x) => x.id === id); if (k >= 0) over.splice(k, 1); });
     rerender();
   });
-  $('#fCat').onsubmit = (e) => {
-    e.preventDefault();
-    const label = $('#newCatName').value.trim();
-    if (!label) return;
-    let id = norm(label).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'categoria';
-    while (CATS.some((c) => c.id === id)) id += '-2';
-    const icon = $('#newCatIcon').textContent.trim() || '🏷️';
-    catsSave((over) => { over.push({ id, label, icon, like: $('#newCatLike').value, custom: true }); });
-    toast(`Categoria «${label}» aggiunta`);
-    rerender();
-  };
+  $('#bNewCat').onclick = () => openCatDialog().then((cat) => { if (cat) rerender(); });
+}
+
+/* ---------- Finestra «Nuova categoria» con scelta icona e anteprima mappa ---------- */
+// Restituisce una Promise con la categoria creata, o null se annullata
+function openCatDialog(opts = {}) {
+  return new Promise((resolve) => {
+    const likeSel = opts.like || 'impianti';
+    let icon = '🏷️';
+    const dlg = document.createElement('div');
+    dlg.className = 'modal'; dlg.id = 'catDialog';
+    dlg.innerHTML = `<form class="modalbox" autocomplete="off">
+      <h2>➕ Nuova categoria</h2>
+      <label class="lbl">Nome</label>
+      <input id="cdName" placeholder="es. Zanzariere, Tende da sole, Piante…" required>
+      <label class="lbl">Icona <span class="hint">(la vedi in home, nelle schede e sulla mappa)</span></label>
+      <div class="cdpreview">
+        <span class="caticon big" id="cdIcon">${icon}</span>
+        <span class="cdmap"><span class="mdot k-altro"><span id="cdDot">${icon}</span></span></span>
+        <span class="hint">anteprima sulla mappa</span>
+      </div>
+      <div class="ipgrid">${ICON_CHOICES.map((e) => `<button type="button" data-pick="${e}">${e}</button>`).join('')}</div>
+      <input id="cdCustom" placeholder="…oppure incolla qui un'altra emoji" maxlength="8">
+      <label class="lbl">Campi come</label>
+      <select id="cdLike">${BASE_CATS.filter((c) => !OUT_CATS.includes(c.id)).map((c) => `<option value="${c.id}" ${c.id === likeSel ? 'selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('')}</select>
+      <p class="hint">La nuova categoria avrà le stesse sezioni (manutenzione, automazione, dati elettrici…) di quella scelta.</p>
+      <div class="actions"><button type="button" class="btn" id="cdCancel">Annulla</button><button type="submit" class="btn primary">Crea categoria</button></div>
+    </form>`;
+    document.body.appendChild(dlg);
+    document.body.classList.add('noscroll');
+    const setIcon = (e) => {
+      if (!e) return;
+      icon = e; $('#cdIcon', dlg).textContent = e; $('#cdDot', dlg).textContent = e;
+      dlg.querySelectorAll('[data-pick]').forEach((b) => b.classList.toggle('sel', b.dataset.pick === e));
+    };
+    const close = (val) => { dlg.remove(); document.body.classList.remove('noscroll'); resolve(val); };
+    dlg.querySelectorAll('[data-pick]').forEach((b) => b.onclick = () => setIcon(b.dataset.pick));
+    $('#cdCustom', dlg).oninput = (e) => setIcon(e.target.value.trim());
+    $('#cdCancel', dlg).onclick = () => close(null);
+    dlg.onclick = (e) => { if (e.target === dlg) close(null); };
+    $('form', dlg).onsubmit = (e) => {
+      e.preventDefault();
+      const label = $('#cdName', dlg).value.trim();
+      if (!label) return;
+      let id = norm(label).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'categoria';
+      while (CATS.some((c) => c.id === id)) id += '-2';
+      const cat = { id, label, icon, like: $('#cdLike', dlg).value, custom: true };
+      data.cats = [...(Array.isArray(data.cats) ? data.cats : []), cat];
+      applyCats(); persist();
+      toast(`Categoria «${label}» creata`);
+      close(cat);
+    };
+    setTimeout(() => $('#cdName', dlg).focus(), 30);
+  });
 }
