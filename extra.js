@@ -1,0 +1,311 @@
+/* =====================================================================
+   extra.js — galleria foto, stanze configurabili, mappa interattiva
+   (caricato prima di app.js: usa le sue funzioni solo a runtime)
+   ===================================================================== */
+
+/* ---------- Galleria sfogliabile (tocco, frecce, tastiera) ---------- */
+const IMG_EXT = /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i;
+function isImageName(name) { return IMG_EXT.test(name || ''); }
+
+// items: [{ load: () => Promise<url>, caption, del?: () => void }]
+function openGallery(items, start = 0) {
+  closeGallery();
+  if (!items.length) return;
+  let idx = start;
+  const g = document.createElement('div');
+  g.className = 'gallery'; g.id = 'gallery';
+  g.innerHTML = `
+    <button class="gx" data-act="close" aria-label="Chiudi galleria">✕</button>
+    <div class="gstage"><img alt="" class="gimg"><div class="gspin" hidden>…</div></div>
+    ${items.length > 1 ? '<button class="gnav gprev" data-act="prev" aria-label="Foto precedente">‹</button><button class="gnav gnext" data-act="next" aria-label="Foto successiva">›</button>' : ''}
+    <div class="gbar"><span class="gcount"></span><span class="gcap"></span>${items.some((x) => x.del) ? '<button class="btn small danger" data-act="del">🗑 Elimina</button>' : ''}</div>`;
+  document.body.appendChild(g);
+  document.body.classList.add('noscroll');
+  const img = $('.gimg', g), spin = $('.gspin', g);
+  const show = (n) => {
+    idx = (n + items.length) % items.length;
+    const x = items[idx];
+    $('.gcount', g).textContent = items.length > 1 ? `${idx + 1} / ${items.length}` : '';
+    $('.gcap', g).textContent = x.caption || '';
+    const del = $('[data-act="del"]', g); if (del) del.hidden = !x.del;
+    img.style.opacity = '0.25'; spin.hidden = false;
+    const want = idx;
+    x.load().then((src) => { if (want !== idx) return; img.src = src; img.style.opacity = '1'; spin.hidden = true; })
+      .catch((e) => { spin.hidden = true; toast(e.message); });
+  };
+  g.onclick = (e) => {
+    const a = e.target.closest('[data-act]');
+    const act = a && a.dataset.act;
+    if (act === 'close') return closeGallery();
+    if (act === 'prev') return show(idx - 1);
+    if (act === 'next') return show(idx + 1);
+    if (act === 'del') { const x = items[idx]; closeGallery(); x.del(); return; }
+    if (e.target === g || e.target.classList.contains('gstage')) closeGallery();
+  };
+  // scorrimento col dito
+  let x0 = null, y0 = null;
+  g.addEventListener('touchstart', (e) => { if (e.touches.length === 1) { x0 = e.touches[0].clientX; y0 = e.touches[0].clientY; } }, { passive: true });
+  g.addEventListener('touchmove', (e) => { if (x0 !== null) img.style.transform = `translateX(${e.touches[0].clientX - x0}px)`; }, { passive: true });
+  g.addEventListener('touchend', (e) => {
+    if (x0 === null) return;
+    const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+    img.style.transform = '';
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy)) show(idx + (dx < 0 ? 1 : -1));
+    else if (dy > 90 && Math.abs(dy) > Math.abs(dx)) closeGallery();   // trascina giù per chiudere
+    x0 = y0 = null;
+  });
+  g._key = (e) => {
+    if (e.key === 'Escape') closeGallery();
+    else if (e.key === 'ArrowLeft') show(idx - 1);
+    else if (e.key === 'ArrowRight') show(idx + 1);
+  };
+  document.addEventListener('keydown', g._key);
+  show(idx);
+}
+function closeGallery() {
+  const g = $('#gallery');
+  if (!g) return;
+  document.removeEventListener('keydown', g._key);
+  g.remove();
+  document.body.classList.remove('noscroll');
+}
+
+/* ---------- Stanze configurabili ---------- */
+const DEFAULT_ROOMS = ['Salone', 'Cucina', 'Studio', 'Camera padronale', 'Bagno padronale', 'Bagno cucina', 'Camera governante', 'Cabine armadio', 'Terrazzo', 'Balcone', 'Rack / quadro', 'Quadro elettrico', 'Tutta la casa'];
+// Elenco ordinato: quello salvato dall'utente + eventuali stanze usate nelle schede
+function roomsAll() {
+  const used = data.items.filter((i) => !OUT_CATS.includes(i.cat)).map((i) => i.room).filter(Boolean);
+  const base = Array.isArray(data.rooms) && data.rooms.length ? data.rooms : DEFAULT_ROOMS.filter((r) => used.includes(r));
+  return [...new Set([...base, ...used])];
+}
+function roomSelectHtml(current) {
+  const list = roomsAll();
+  if (current && !list.includes(current)) list.push(current);
+  return `<select name="room" id="roomSel"><option value="">— Nessuna stanza —</option>${list.map((r) => `<option value="${esc(r)}" ${r === current ? 'selected' : ''}>${esc(r)}</option>`).join('')}<option value="__new">＋ Nuova stanza…</option></select>`;
+}
+function wireRoomSelect() {
+  const s = $('#roomSel');
+  if (!s) return;
+  let prev = s.value;
+  s.onchange = () => {
+    if (s.value !== '__new') { prev = s.value; return; }
+    const name = (prompt('Nome della nuova stanza:') || '').trim();
+    if (!name) { s.value = prev; return; }
+    data.rooms = roomsAll(); if (!data.rooms.includes(name)) data.rooms.push(name);
+    persist();
+    s.insertAdjacentHTML('beforeend', '');
+    const o = document.createElement('option'); o.value = name; o.textContent = name;
+    s.insertBefore(o, s.querySelector('option[value="__new"]'));
+    s.value = name; prev = name;
+  };
+}
+function roomsPanelHtml() {
+  const list = roomsAll();
+  const count = (r) => data.items.filter((i) => i.room === r).length;
+  return `<div class="panel" id="roomsPanel">
+    <h2>🏠 Stanze</h2>
+    <p class="hint">Sono le voci del menu «Stanza» nelle schede. L'ordine qui è quello dei menu e della home.</p>
+    <ul class="roomlist">${list.map((r, i) => `<li>
+      <span class="rn">${esc(r)}</span><span class="hint">${count(r)} schede</span>
+      <span class="ra">
+        <button type="button" class="btn tiny" data-rup="${i}" ${i ? '' : 'disabled'} aria-label="Su">↑</button>
+        <button type="button" class="btn tiny" data-rdn="${i}" ${i < list.length - 1 ? '' : 'disabled'} aria-label="Giù">↓</button>
+        <button type="button" class="btn tiny" data-rren="${i}" aria-label="Rinomina">✏️</button>
+        <button type="button" class="btn tiny danger" data-rdel="${i}" aria-label="Elimina">✕</button>
+      </span></li>`).join('')}</ul>
+    <form id="fRoom" class="qform"><input id="newRoom" placeholder="Nuova stanza (es. Lavanderia)" class="grow"><button class="btn small primary" type="submit">Aggiungi</button></form>
+  </div>`;
+}
+function wireRoomsPanel(rerender) {
+  const P = $('#roomsPanel');
+  if (!P) return;
+  const save = (list) => { data.rooms = list; persist(); rerender(); };
+  P.querySelectorAll('[data-rup]').forEach((b) => b.onclick = () => { const l = roomsAll(), i = +b.dataset.rup; [l[i - 1], l[i]] = [l[i], l[i - 1]]; save(l); });
+  P.querySelectorAll('[data-rdn]').forEach((b) => b.onclick = () => { const l = roomsAll(), i = +b.dataset.rdn; [l[i + 1], l[i]] = [l[i], l[i + 1]]; save(l); });
+  P.querySelectorAll('[data-rren]').forEach((b) => b.onclick = () => {
+    const l = roomsAll(), old = l[+b.dataset.rren];
+    const nw = (prompt(`Nuovo nome per "${old}":`, old) || '').trim();
+    if (!nw || nw === old) return;
+    data.items.forEach((i) => { if (i.room === old) { i.room = nw; i.updated = new Date().toISOString(); } });
+    save(l.map((r) => (r === old ? nw : r)).filter((r, k, a) => a.indexOf(r) === k));
+    toast(`Stanza rinominata in tutte le schede`);
+  });
+  P.querySelectorAll('[data-rdel]').forEach((b) => b.onclick = () => {
+    const l = roomsAll(), r = l[+b.dataset.rdel];
+    const n = data.items.filter((i) => i.room === r).length;
+    if (n) {
+      const to = (prompt(`"${r}" è usata da ${n} schede. In quale stanza le sposto? (lascia vuoto per togliere la stanza)`, '') ?? null);
+      if (to === null) return;
+      data.items.forEach((i) => { if (i.room === r) { i.room = to.trim(); i.updated = new Date().toISOString(); } });
+    } else if (!confirm(`Eliminare la stanza "${r}"?`)) return;
+    save(l.filter((x) => x !== r));
+  });
+  $('#fRoom').onsubmit = (e) => {
+    e.preventDefault();
+    const nm = $('#newRoom').value.trim();
+    if (!nm) return;
+    const l = roomsAll(); if (!l.includes(nm)) l.push(nm);
+    save(l);
+  };
+}
+
+/* ---------- Mappa della casa ---------- */
+// Posizioni iniziali ricavate dalla plancia Home Assistant (casanotte.yaml): percentuali sull'immagine
+const SEED_POS = {
+  'luce-studio-piantana': [80, 30], 'luce-salone-vetrina': [45.2, 55], 'luce-salone-led': [56.5, 57],
+  'luce-salone-piantane': [78, 50], 'luce-salone-ingresso': [53, 46], 'luce-salone-campana-rgb': [37.4, 67],
+  'luce-cucina-faretti': [25, 47], 'luce-cucina-centrale': [33, 51], 'luce-cucina-fluorescente': [19, 64],
+  'luce-cucina-corridoio': [27, 30], 'luce-bagnocucina-specchio': [21, 30], 'luce-bagnocucina-soffitto': [16, 26],
+  'luce-governante-soffitto': [26, 19], 'luce-bagnopadr-fluo': [36, 15.4], 'luce-bagnopadr-doccia': [15, 10],
+  'luce-bagnopadr-specchi': [32.3, 9], 'luce-camera-ingresso': [45, 25], 'luce-camera-dodo': [55, 20.4],
+  'luce-camera-como-sx': [60.5, 8.5], 'luce-camera-como-dx': [75, 8.5], 'luce-terrazzo-scale': [19, 75.5],
+  'luce-terrazzo-cubi': [9, 73.5], 'persiana-studio': [87, 35.5], 'persiana-salone-sx': [86, 60.5],
+  'persiana-salone-dx': [82, 77.5], 'persiana-cucina-sx': [8, 58.5], 'persiana-cucina-dx': [9, 36.5],
+  'persiana-camera': [79, 15.5]
+};
+// Applicate una volta sola, solo alle schede che non hanno già una posizione
+function applySeedPositions() {
+  data.seeds = data.seeds || [];
+  if (data.seeds.includes('pos-ha-v1')) return false;
+  Object.entries(SEED_POS).forEach(([id, [x, y]]) => {
+    const it = data.items.find((i) => i.id === id);
+    if (it && !it.pos) it.pos = { x, y };
+  });
+  data.seeds.push('pos-ha-v1');
+  return true;
+}
+const MAP_FILTERS = [['tutto', 'Tutto'], ['luci', '💡 Luci'], ['persiane', '🪟 Persiane'], ['altro', '🧩 Altro']];
+function mapKind(it) {
+  if (it.cat === 'illuminazione') return 'luci';
+  if (/persian/i.test(it.title) || (it.ctrl && /persian/i.test(it.ctrl.tipo || ''))) return 'persiane';
+  return 'altro';
+}
+function dotClass(it) {
+  const k = mapKind(it);
+  const st = it.status && it.status !== 'ok' ? ` st-${it.status}` : '';
+  return `k-${k}${st}`;
+}
+const MAP_PATH = 'files/_mappa/piantina.jpg';
+let mapUrlCache = null;
+async function mapImageSrc() {
+  if (!data.map || !data.map.img) return '';
+  if (data.map.img.data) return data.map.img.data;
+  if (mapUrlCache && mapUrlCache.path === data.map.img.path) return mapUrlCache.url;
+  const url = await photoSrc({ path: data.map.img.path });
+  mapUrlCache = { path: data.map.img.path, url };
+  return url;
+}
+async function uploadMapImage(file) {
+  toast('Carico la piantina…');
+  const dataUrl = await resizeImage(file);
+  if (ghConfigured()) {
+    let sha;
+    try { const m = await fetch(`${ghUrlFor(MAP_PATH)}?${ghRef()}`, { headers: ghHeaders() }); if (m.ok) sha = (await m.json()).sha; } catch { /* nuovo file */ }
+    const r = await fetch(ghUrlFor(MAP_PATH), {
+      method: 'PUT', headers: { ...ghHeaders(), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: 'Piantina della casa', content: dataUrl.split(',')[1], branch: cfg.branch || 'main', ...(sha ? { sha } : {}) })
+    });
+    if (!r.ok) throw await ghError(r);
+    photoCache.set(MAP_PATH, dataUrl);
+    mapUrlCache = { path: MAP_PATH, url: dataUrl };
+    data.map = { ...(data.map || {}), img: { path: MAP_PATH }, updated: new Date().toISOString() };
+  } else {
+    data.map = { ...(data.map || {}), img: { data: dataUrl }, updated: new Date().toISOString() };
+  }
+  applySeedPositions();
+  persist();
+  toast('Piantina salvata');
+}
+
+function renderMap() {
+  $('#pageTitle').textContent = '🗺️ Mappa';
+  ui.mapFilter = ui.mapFilter || 'tutto';
+  if (!data.map || !data.map.img) {
+    $('#app').innerHTML = `<div class="panel">
+      <h2>🗺️ Mappa della casa</h2>
+      <p>Carica la piantina (per esempio <b>casanotte.jpeg</b> della plancia di Home Assistant). I punti luce e le persiane già presenti nella plancia vengono posizionati in automatico; gli altri li metti tu toccando la mappa.</p>
+      <label class="btn primary">📷 Carica piantina<input type="file" id="fMap" accept="image/*" hidden></label>
+      <p class="hint">${ghConfigured() ? 'L\'immagine va nel repository privato, non nella pagina pubblica.' : 'GitHub non è configurato: l\'immagine resta su questo dispositivo.'}</p>
+    </div>`;
+    $('#fMap').onchange = async (e) => { const f = e.target.files[0]; if (!f) return; try { await uploadMapImage(f); renderMap(); } catch (err) { toast(err.message); } };
+    return;
+  }
+  const editing = !!ui.mapEdit || !!ui.placeId;
+  const placing = ui.placeId && data.items.find((i) => i.id === ui.placeId);
+  const visible = data.items.filter((i) => i.pos && (ui.mapFilter === 'tutto' || mapKind(i) === ui.mapFilter));
+  const unplaced = data.items.filter((i) => !i.pos && !OUT_CATS.includes(i.cat) && ['illuminazione', 'domotica', 'impianti', 'sicurezza', 'elettrodomestici'].includes(i.cat));
+  $('#app').innerHTML = `
+    <div class="mapbar">
+      <div class="chips">${MAP_FILTERS.map(([k, l]) => `<button class="chip ${ui.mapFilter === k ? 'active' : ''}" data-mf="${k}">${l}</button>`).join('')}</div>
+      <button class="btn small ${editing ? 'primary' : ''}" id="bMapEdit">${editing ? '✔ Fine' : '✋ Sposta punti'}</button>
+    </div>
+    ${editing ? `<div class="mapedit">
+      ${placing ? `<b>📍 Tocca la mappa dove si trova «${esc(placing.title)}»${placing.room ? ' · ' + esc(placing.room) : ''}</b> <button class="btn tiny" id="bCancelPlace">Annulla</button>`
+        : `<span class="hint">Trascina i punti per spostarli. Per aggiungerne uno:</span>
+           <select id="selPlace"><option value="">Scegli una scheda senza posizione (${unplaced.length})…</option>${unplaced.map((i) => `<option value="${esc(i.id)}">${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}</option>`).join('')}</select>`}
+    </div>` : ''}
+    <div class="mapwrap ${editing ? 'editing' : ''} ${placing ? 'placing' : ''}" id="mapWrap">
+      <img id="mapImg" alt="Piantina della casa">
+      ${visible.map((i) => `<button class="mdot ${dotClass(i)} ${ui.focusId === i.id ? 'focus' : ''}" data-dot="${esc(i.id)}" style="left:${i.pos.x}%;top:${i.pos.y}%" title="${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}" aria-label="${esc(i.title)}"><span>${catOf(i.cat).icon}</span></button>`).join('')}
+      <div class="mpop" id="mapPop" hidden></div>
+    </div>
+    <p class="hint">${visible.length} punti sulla mappa · tocca un punto per aprire la scheda${editing ? '' : ' · ✋ Sposta punti per modificarli'}.</p>
+    <div class="actions">
+      <label class="btn small">🔄 Cambia piantina<input type="file" id="fMap" accept="image/*" hidden></label>
+    </div>`;
+  mapImageSrc().then((s) => { const im = $('#mapImg'); if (im && s) im.src = s; }).catch((e) => toast(e.message));
+  const wrap = $('#mapWrap');
+  const pct = (e) => { const r = wrap.getBoundingClientRect(); return { x: +Math.min(100, Math.max(0, (e.clientX - r.left) / r.width * 100)).toFixed(1), y: +Math.min(100, Math.max(0, (e.clientY - r.top) / r.height * 100)).toFixed(1) }; };
+  $('#app').querySelectorAll('[data-mf]').forEach((b) => b.onclick = () => { ui.mapFilter = b.dataset.mf; renderMap(); });
+  $('#bMapEdit').onclick = () => { ui.mapEdit = !editing; ui.placeId = null; renderMap(); };
+  if ($('#bCancelPlace')) $('#bCancelPlace').onclick = () => { ui.placeId = null; renderMap(); };
+  if ($('#selPlace')) $('#selPlace').onchange = (e) => { ui.placeId = e.target.value || null; renderMap(); };
+  $('#fMap').onchange = async (e) => { const f = e.target.files[0]; if (!f) return; try { await uploadMapImage(f); renderMap(); } catch (err) { toast(err.message); } };
+
+  // posizionamento di una scheda: tocco sulla mappa
+  wrap.addEventListener('click', (e) => {
+    if (!placing || e.target.closest('[data-dot]')) return;
+    const p = pct(e);
+    placing.pos = p; placing.updated = new Date().toISOString();
+    persist(); toast(`📍 ${placing.title} posizionata`);
+    const back = placing.id; ui.placeId = null;
+    if (!ui.mapEdit) { go(`/item/${back}`); return; }
+    renderMap();
+  });
+  const pop = $('#mapPop');
+  wrap.querySelectorAll('[data-dot]').forEach((d) => {
+    const it = data.items.find((i) => i.id === d.dataset.dot);
+    if (editing && !placing) {
+      // trascinamento
+      d.onpointerdown = (e) => {
+        e.preventDefault(); d.setPointerCapture(e.pointerId); d.classList.add('drag');
+        let moved = false;
+        d.onpointermove = (ev) => { moved = true; const p = pct(ev); d.style.left = p.x + '%'; d.style.top = p.y + '%'; };
+        d.onpointerup = (ev) => {
+          d.onpointermove = d.onpointerup = null; d.classList.remove('drag');
+          if (moved) { it.pos = pct(ev); it.updated = new Date().toISOString(); persist(); }
+          else if (confirm(`Togliere «${it.title}» dalla mappa?`)) { delete it.pos; persist(); renderMap(); }
+        };
+      };
+    } else {
+      d.onclick = (e) => {
+        e.stopPropagation();
+        const st = statusOf(it.status);
+        pop.innerHTML = `<b>${esc(it.title)}</b><span class="hint">${esc(it.room || '')}${st && it.status !== 'ok' ? ' · ' + esc(st.label) : ''}</span>
+          ${it.ctrl && it.ctrl.haEntity ? `<span class="mono small">${esc(it.ctrl.haEntity)}</span>` : ''}
+          <a class="btn small primary" href="#/item/${esc(it.id)}">Apri scheda</a>`;
+        pop.style.left = it.pos.x + '%'; pop.style.top = it.pos.y + '%';
+        pop.classList.toggle('left', it.pos.x > 50);
+        pop.classList.toggle('up', it.pos.y > 65);
+        pop.hidden = false;
+      };
+    }
+  });
+  if (!editing) wrap.addEventListener('click', (e) => { if (!e.target.closest('[data-dot]') && !e.target.closest('#mapPop')) pop.hidden = true; });
+  if (ui.focusId) {
+    const f = data.items.find((i) => i.id === ui.focusId);
+    ui.focusId = null;
+    const d = f && wrap.querySelector(`[data-dot="${f.id}"]`);
+    if (d) setTimeout(() => d.click(), 50);
+  }
+}

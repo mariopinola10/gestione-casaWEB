@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.10.0';
+const APP_VERSION = '1.11.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -324,8 +324,9 @@ const SEEDS = [{
 function applySeeds() {
   if (!SEEDS.__extra && Array.isArray(window.EXTRA_SEEDS)) { SEEDS.push(...window.EXTRA_SEEDS); SEEDS.__extra = true; }
   data.seeds = data.seeds || [];
+  const posAdded = applySeedPositions();
   const add = SEEDS.filter((x) => !data.seeds.includes(x.id));
-  if (!add.length) return false;
+  if (!add.length) return posAdded;
   add.forEach((x) => {
     if (!data.items.some((i) => i.id === x.id)) data.items.push({ ...JSON.parse(JSON.stringify(x)), house: data.houses[0], updated: new Date().toISOString() });
     data.seeds.push(x.id);
@@ -611,7 +612,7 @@ function openViewer(it, idx) {
     }
   };
 }
-function closeViewer() { const v = $('#viewer'); if (v) v.remove(); }
+function closeViewer() { const v = $('#viewer'); if (v) v.remove(); closeGallery(); }
 
 /* ---------- Notifiche ---------- */
 const LS_SEEN = 'casa.notif.v1';
@@ -689,6 +690,7 @@ function route() {
   if (view === 'settings') return renderSettings();
   if (view === 'ai') return renderAssistant();
   if (view === 'notifiche') return renderNotifications();
+  if (view === 'mappa') return renderMap();
   renderList();
 }
 
@@ -774,6 +776,11 @@ function relationsOf(it) {
 }
 function itemLabel(i) { return `${i.title} · ${i.room || catOf(i.cat).label}`; }
 
+// ordina le stanze come nell'elenco configurato in Impostazioni
+function byRoomOrder(a, b) {
+  const l = roomsAll(), ia = l.indexOf(a), ib = l.indexOf(b);
+  return (ia < 0 ? 999 : ia) - (ib < 0 ? 999 : ib) || a.localeCompare(b);
+}
 function renderHome() {
   $('#pageTitle').textContent = 'Casa';
   ui.q = '';
@@ -781,7 +788,7 @@ function renderHome() {
   const n = (f) => scope.filter(f).length;
   const openN = n((i) => OPEN_STATUSES.includes(i.status));
   const dueN = n((i) => { const d = daysTo(nextDate(i)); return d !== null && d <= 60; });
-  const rooms = [...new Set(scope.filter((i) => !OUT_CATS.includes(i.cat)).map((i) => i.room).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const rooms = [...new Set(scope.filter((i) => !OUT_CATS.includes(i.cat)).map((i) => i.room).filter(Boolean))].sort(byRoomOrder);
   const tile = (href, icon, label, count, cls = '') => `<a class="tile ${cls}" href="#${href}"><span class="ti">${icon}</span><span class="tl">${esc(label)}</span><span class="tn">${count}</span></a>`;
   $('#app').innerHTML = `
     <input class="search" id="q" type="search" placeholder="Cerca in tutta la casa…" autocomplete="off">
@@ -789,6 +796,7 @@ function renderHome() {
     <div class="tiles quick">
       ${tile('/cat/aperti', '📌', 'Da fare', openN, openN ? 'warn' : '')}
       ${tile('/scadenze', '⏰', 'Scadenze', dueN, dueN ? 'warn' : '')}
+      ${tile('/mappa', '🗺️', 'Mappa', n((i) => i.pos))}
       ${tile('/ai', '🤖', 'Assistente', '›')}
       ${tile('/cat/tutto', '🗂️', 'Tutte le schede', scope.length)}
     </div>
@@ -814,7 +822,7 @@ function renderList() {
     : scope.filter((i) => i.cat === id).length;
   const openN = count('aperti');
   const dueN = scope.filter((i) => { const d = daysTo(nextDate(i)); return d !== null && d <= 60; }).length;
-  const rooms = OUT_CATS.includes(ui.cat) ? [] : [...new Set(houseScope.filter((i) => !OUT_CATS.includes(i.cat)).map((i) => i.room).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const rooms = OUT_CATS.includes(ui.cat) ? [] : [...new Set(houseScope.filter((i) => !OUT_CATS.includes(i.cat)).map((i) => i.room).filter(Boolean))].sort(byRoomOrder);
   const chips = [{ id: 'tutto', label: 'Tutto', icon: '' }, { id: 'aperti', label: 'Da fare', icon: '📌' }, ...CATS]
     .filter((c) => c.id === 'tutto' || c.id === 'aperti' || count(c.id) > 0 || ui.cat === c.id)
     .map((c) => `<button class="chip ${ui.cat === c.id ? 'active' : ''}" data-cat="${c.id}">${c.icon ? c.icon + ' ' : ''}${esc(c.label)}<span class="n">${count(c.id)}</span></button>`).join('');
@@ -894,67 +902,52 @@ function renderItem(id) {
     if (f[3] === 'item') { const t = data.items.find((i) => i.id === v); return t ? `<a href="#/item/${esc(t.id)}">${esc(t.title)}${t.room ? ' · ' + esc(t.room) : ''}</a>` : esc(v); }
     return esc(v);
   };
-  const groupsHtml = Object.entries(GROUPS).map(([g, def]) => {
+  const grpRows = (g, only) => {
     const vals = it[g] || {};
-    const r = def.fields.filter(([k]) => vals[k]).map(([k, label]) => [label, fmtVal(g, k, vals[k]), true]);
-    return r.length ? `<div class="panel" data-grp="${g}"><h2>${def.icon} ${esc(def.title)}</h2>${kvHtml(r)}</div>` : '';
-  }).join('');
-  const rels = relationsOf(it);
-  const relHtml = `<div class="panel"><h2>🔗 Collegamenti</h2>
-      ${rels.length ? `<div class="tiles items">${rels.map((r) => tileHtml(r.it, r.label)).join('')}</div>` : '<div class="hint">Nessun collegamento. Aggiungilo da ✏️ Modifica.</div>'}
-    </div>`;
-  const buysHtml = '';
-  const steps = (it.steps || []).filter(Boolean);
-  const stepsHtml = steps.length ? `<div class="panel"><h2>📋 Procedura</h2><ol class="steps">${steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol></div>` : '';
-  const links = linksOf(it);
-  const linksHtml = links.length ? `<div class="panel"><h2>🔗 Link</h2><ul class="links">${links.map((l) => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label || l.url)} ↗</a></li>`).join('')}</ul></div>` : '';
+    return GROUPS[g].fields.filter(([k]) => vals[k] && (!only || only.includes(k))).map(([k, label]) => [label, fmtVal(g, k, vals[k]), true]);
+  };
+  const sub = (icon, title, r, cls = '') => r.length ? `<div class="sub ${cls}"><h3>${icon} ${esc(title)}</h3>${kvHtml(r)}</div>` : '';
+  const panel = (key, title, body, extra = '') => `<section class="panel sect-${key}" data-sect="${key}"><h2>${title}</h2>${body}${extra}</section>`;
+  const hint = (t) => `<div class="hint">${t}</div>`;
+
+  // ⚡ Impianto elettrico: apparecchio (lampada), dimmer, lampadina
+  const elecBody = sub('🏮', 'Lampada / apparecchio', grpRows('fixture')) + sub('🎚️', 'Dimmer', grpRows('dimmer')) + sub('💡', 'Lampadina', grpRows('lamp'));
+  const showElec = elecBody || it.cat === 'illuminazione';
+  const elecHtml = showElec ? panel('elec', '⚡ Impianto elettrico', elecBody || hint('Lampada, dimmer e lampadina: aggiungili da ✏️ Modifica.')) : '';
+
+  // 🤖 Automazione: nomi in Home Assistant, script, join Crestron
+  const ctrl = it.ctrl || {};
+  const copyable = (v) => `<span class="mono">${esc(v)}</span> <button type="button" class="btn tiny" data-copy="${esc(v)}" aria-label="Copia">📋</button>`;
+  const haRows = [['Entità HA', ctrl.haEntity ? copyable(ctrl.haEntity) : '', true], ['Script bridge (AADS)', ctrl.script ? copyable(ctrl.script) : '', true],
+    ['Script AP2', ((ctrl.joinAp2 || '').match(/\(([^)]+\.py)\)/) || [])[1] ? copyable(ctrl.joinAp2.match(/\(([^)]+\.py)\)/)[1]) : '', true]].filter((r) => r[1]);
+  const crRows = grpRows('ctrl', ['nomeCrestron', 'tipo', 'modulo', 'joinCmd', 'joinFb', 'joinXml', 'joinAp2']);
+  const autoBody = sub('🏠', 'Home Assistant', haRows, 'ha') + sub('🎛️', 'Crestron', crRows, 'cr');
+  const autoHtml = autoBody || ['illuminazione', 'domotica'].includes(it.cat) ? panel('auto', '🤖 Automazione', autoBody || hint('Nome in Home Assistant, script e join: aggiungili da ✏️ Modifica.')) : '';
+
+  // 📷 Foto e allegati
+  const photos = it.photos || [];
   const files = it.files || [];
-  const filesHtml = `<div class="panel"><h2>📎 Allegati</h2>
-      ${files.length ? `<ul class="files">${files.map((f, i) => `<li><button class="btn small" data-file="${i}">📄 ${esc(f.name)}</button> <span class="hint">${esc(fmtDate(f.date))}${f.size ? ' · ' + Math.round(f.size / 1024) + ' KB' : ''}</span> <button class="btn small danger" data-delfile="${i}" aria-label="Elimina allegato">✕</button></li>`).join('')}</ul>` : '<div class="hint">Nessun allegato (PDF, manuali, schemi…).</div>'}
-      <label class="btn small" style="display:inline-block;margin-top:8px">📎 Allega file<input type="file" id="fFile" multiple hidden></label>
-    </div>`;
-  const specs = (it.specs || []).filter((s) => s.k || s.v);
+  const imgFiles = files.map((f, i) => ({ f, i })).filter(({ f }) => isImageName(f.name));
+  const docFiles = files.map((f, i) => ({ f, i })).filter(({ f }) => !isImageName(f.name));
+  const gallery = [...photos.map((p, i) => ({ kind: 'ph', i, p })), ...imgFiles.map(({ f, i }) => ({ kind: 'fi', i, p: f }))];
+  const mediaHtml = panel('media', '📷 Foto e allegati', `
+      ${gallery.length ? `<div class="photos">${gallery.map((g, n) => `<button class="thumb" data-g="${n}" aria-label="Apri foto ${n + 1}"><img alt="" data-g-img="${n}"></button>`).join('')}</div>` : ''}
+      ${docFiles.length ? `<ul class="files">${docFiles.map(({ f, i }) => `<li><button class="btn small" data-file="${i}">📄 ${esc(f.name)}</button> <span class="hint">${esc(fmtDate(f.date))}${f.size ? ' · ' + Math.round(f.size / 1024) + ' KB' : ''}</span> <button class="btn small danger" data-delfile="${i}" aria-label="Elimina allegato">✕</button></li>`).join('')}</ul>` : ''}
+      ${gallery.length || docFiles.length ? '' : hint('Nessuna foto o allegato.')}
+      <div class="actions">
+        <label class="btn small">📷 Aggiungi foto<input type="file" id="fPhoto" accept="image/*" multiple hidden></label>
+        <label class="btn small">📎 Allega file<input type="file" id="fFile" multiple hidden></label>
+      </div>`);
+
+  // 🛠 Interventi
   const log = (it.log || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
   const isCar = it.cat === 'auto', isRist = it.cat === 'ristoranti';
-  const dishes = it.dishes || [];
-  const dishesHtml = isRist || dishes.length ? `<div class="panel"><h2>🍝 Piatti</h2>
-      ${dishes.length ? `<ul class="dishes">${dishes.map((x, i) => `<li><div class="dn"><b>${esc(x.name)}</b>${x.note ? `<small>${esc(x.note)}</small>` : ''}</div><div class="dp">${x.price ? esc(x.price) : ''}${x.rating ? `<span class="stars">${'★'.repeat(x.rating)}${'☆'.repeat(5 - x.rating)}</span>` : ''}</div><button class="btn small" data-deldish="${i}" aria-label="Elimina piatto">✕</button></li>`).join('')}</ul>` : '<div class="hint">Nessun piatto registrato.</div>'}
-      <form id="quickDish" class="qform">
-        <input type="text" id="qdName" placeholder="Piatto (es. Carbonara senza glutine)" required>
-        <input type="text" id="qdPrice" placeholder="Prezzo" inputmode="decimal">
-        <select id="qdRating" aria-label="Voto"><option value="">Voto</option>${[5, 4, 3, 2, 1].map((n) => `<option value="${n}">${'★'.repeat(n)}</option>`).join('')}</select>
-        <input type="text" id="qdNote" placeholder="Nota (opzionale)">
-        <button class="btn primary small" type="submit">Aggiungi</button>
-      </form>
-    </div>` : '';
   const costs = log.map((l) => num(l.cost)).filter((n) => n !== null);
-  const logTitle = isCar ? '🛠 Manutenzioni e interventi' : isRist ? '🍴 Visite ed esperienze' : '🛠 Interventi e storico';
+  const logTitle = isCar ? '🛠 Manutenzioni e interventi' : isRist ? '🍴 Visite ed esperienze' : '🛠 Interventi';
   const logPh = isCar ? 'Cosa è stato fatto (tagliando, gomme…)' : isRist ? 'Com\'è andata, cosa avete preso…' : 'Aggiungi intervento…';
   const logMeta = (l) => [l.km ? `${Number(num(l.km)).toLocaleString('it-IT')} km` : '', l.cost ? (num(l.cost) !== null ? euro(num(l.cost)) : l.cost) : ''].filter(Boolean).join(' · ');
-  const photos = it.photos || [];
-  $('#app').innerHTML = `
-    <div class="panel">
-      <h2>${esc(it.title)}</h2>
-      ${kvHtml(rows)}
-      ${it.notes ? `<h3>Note</h3><div class="notes">${esc(it.notes)}</div>` : ''}
-    </div>
-    ${groupsHtml}
-    ${stepsHtml}
-    ${dishesHtml}
-    ${relHtml}
-    ${buysHtml}
-    ${linksHtml}
-    ${specs.length ? `<div class="panel"><h2>Specifiche</h2>${kvHtml(specs.map((s) => [s.k, s.v]))}</div>` : ''}
-    ${filesHtml}
-    <div class="panel">
-      <h2>📷 Foto</h2>
-      <div class="photos">${photos.map((p, i) => `<button class="thumb" data-ph="${i}" aria-label="Foto ${i + 1}"><img alt="" data-ph-img="${i}"></button>`).join('')}</div>
-      ${photos.length ? '' : '<div class="hint">Nessuna foto.</div>'}
-      <label class="btn small" style="display:inline-block;margin-top:8px">📷 Aggiungi foto<input type="file" id="fPhoto" accept="image/*" multiple hidden></label>
-    </div>
-    <div class="panel">
-      <h2>${logTitle}</h2>
-      ${log.length ? `<ul class="log">${log.map((l) => `<li><div class="d">${esc(fmtDate(l.date))}${logMeta(l) ? ` · <span class="lm">${esc(logMeta(l))}</span>` : ''}</div>${esc(l.text)}</li>`).join('')}</ul>` : `<div class="hint">${isRist ? 'Nessuna visita registrata.' : 'Nessun intervento registrato.'}</div>`}
+  const logHtml = panel('log', logTitle, `
+      ${log.length ? `<ul class="log">${log.map((l) => `<li><div class="d">${esc(fmtDate(l.date))}${logMeta(l) ? ` · <span class="lm">${esc(logMeta(l))}</span>` : ''}</div>${esc(l.text)}</li>`).join('')}</ul>` : hint(isRist ? 'Nessuna visita registrata.' : 'Nessun intervento registrato.')}
       ${costs.length > 1 ? `<p class="hint">Totale speso: <b>${euro(costs.reduce((a, b) => a + b, 0))}</b></p>` : ''}
       <form id="quickLog" class="qform">
         <input type="date" id="qlDate" value="${today()}">
@@ -962,35 +955,109 @@ function renderItem(id) {
         <input type="text" id="qlCost" placeholder="${isRist ? 'Spesa' : 'Costo'}" inputmode="decimal">
         <input type="text" id="qlText" placeholder="${logPh}" class="grow">
         <button class="btn primary small" type="submit">Aggiungi</button>
-      </form>
-    </div>
+      </form>`);
+
+  // 📝 Note
+  const notesHtml = panel('notes', '📝 Note', it.notes ? `<div class="notes">${esc(it.notes)}</div>` : hint('Nessuna nota. Aggiungila da ✏️ Modifica.'));
+
+  // 📋 Procedure: passaggi propri (se è una procedura) e procedure collegate
+  const rels = relationsOf(it);
+  const procs = rels.filter((r) => r.it.cat === 'istruzioni').map((r) => r.it);
+  const steps = (it.steps || []).filter(Boolean);
+  const procItem = (p) => {
+    const ps = (p.steps || []).filter(Boolean);
+    const h = p.howto || {};
+    return `<details class="proc"><summary><b>${esc(p.title)}</b><span class="hint">${ps.length ? ps.length + ' passaggi' : ''}${h.durata ? ' · ' + esc(h.durata) : ''}</span></summary>
+      ${h.sicurezza ? `<p class="warnbox">⚠️ ${esc(h.sicurezza)}</p>` : ''}${h.attrezzi ? `<p class="hint">🧰 ${esc(h.attrezzi)}</p>` : ''}
+      ${ps.length ? `<ol class="steps">${ps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : hint('Nessun passaggio scritto.')}
+      <a class="btn small" href="#/item/${esc(p.id)}">Apri la procedura</a></details>`;
+  };
+  const linkable = data.items.filter((x) => x.cat === 'istruzioni' && x.id !== it.id && !procs.includes(x));
+  const procHtml = panel('proc', '📋 Procedure', `
+      ${steps.length ? `<h3>Passaggi</h3><ol class="steps">${steps.map((x) => `<li>${esc(x)}</li>`).join('')}</ol>` : ''}
+      ${procs.length ? `${steps.length ? '<h3>Procedure collegate</h3>' : ''}${procs.map(procItem).join('')}` : steps.length ? '' : hint('Nessuna procedura collegata.')}
+      <div class="actions">
+        <button type="button" class="btn small" id="bNewProc">＋ Nuova procedura</button>
+        ${linkable.length ? `<select id="selProc" class="small"><option value="">Collega una procedura esistente…</option>${linkable.map((x) => `<option value="${esc(x.id)}">${esc(x.title)}</option>`).join('')}</select>` : ''}
+      </div>`);
+
+  // Altri dettagli (manutenzione, ricambio, contatti, auto, ristorante…)
+  const otherGroups = Object.keys(GROUPS).filter((g) => !['fixture', 'dimmer', 'lamp', 'ctrl'].includes(g));
+  const otherHtml = otherGroups.map((g) => { const r = grpRows(g); return r.length ? panel(`g-${g}`, `${GROUPS[g].icon} ${esc(GROUPS[g].title)}`, kvHtml(r)) : ''; }).join('');
+  const dishes = it.dishes || [];
+  const dishesHtml = isRist || dishes.length ? panel('dishes', '🍝 Piatti', `
+      ${dishes.length ? `<ul class="dishes">${dishes.map((x, i) => `<li><div class="dn"><b>${esc(x.name)}</b>${x.note ? `<small>${esc(x.note)}</small>` : ''}</div><div class="dp">${x.price ? esc(x.price) : ''}${x.rating ? `<span class="stars">${'★'.repeat(x.rating)}${'☆'.repeat(5 - x.rating)}</span>` : ''}</div><button class="btn small" data-deldish="${i}" aria-label="Elimina piatto">✕</button></li>`).join('')}</ul>` : hint('Nessun piatto registrato.')}
+      <form id="quickDish" class="qform">
+        <input type="text" id="qdName" placeholder="Piatto (es. Carbonara senza glutine)" required>
+        <input type="text" id="qdPrice" placeholder="Prezzo" inputmode="decimal">
+        <select id="qdRating" aria-label="Voto"><option value="">Voto</option>${[5, 4, 3, 2, 1].map((n) => `<option value="${n}">${'★'.repeat(n)}</option>`).join('')}</select>
+        <input type="text" id="qdNote" placeholder="Nota (opzionale)">
+        <button class="btn primary small" type="submit">Aggiungi</button>
+      </form>`) : '';
+  const specs = (it.specs || []).filter((s) => s.k || s.v);
+  const specsHtml = specs.length ? panel('specs', '📐 Dati tecnici', kvHtml(specs.map((s) => [s.k, s.v]))) : '';
+  const links = linksOf(it);
+  const linksHtml = links.length ? panel('links', '🌐 Link', `<ul class="links">${links.map((l) => `<li><a href="${esc(l.url)}" target="_blank" rel="noopener">${esc(l.label || l.url)} ↗</a></li>`).join('')}</ul>`) : '';
+  const others = rels.filter((r) => r.it.cat !== 'istruzioni');
+  const relHtml = panel('rel', '🔗 Collegamenti', others.length ? `<div class="tiles items">${others.map((r) => tileHtml(r.it, r.label)).join('')}</div>` : hint('Nessun collegamento. Aggiungilo da ✏️ Modifica.'));
+
+  // Riquadro principale con posizione sulla mappa
+  const mapMini = data.map && !OUT_CATS.includes(it.cat)
+    ? (it.pos ? `<div class="minimap" id="miniMap"><img alt="Posizione sulla mappa" id="miniImg"><span class="mdot ${dotClass(it)}" style="left:${it.pos.x}%;top:${it.pos.y}%"></span></div><button type="button" class="btn small" id="bPlace">📍 Sposta sulla mappa</button>`
+      : `<button type="button" class="btn small" id="bPlace">📍 Posiziona sulla mappa</button>`) : '';
+  $('#app').innerHTML = `
+    <section class="panel sect-main" data-sect="main">
+      <h2>${esc(it.title)}</h2>
+      ${kvHtml(rows)}
+      ${mapMini}
+    </section>
+    ${elecHtml}${autoHtml}${mediaHtml}${logHtml}${notesHtml}${procHtml}
+    ${otherHtml}${dishesHtml}${specsHtml}${linksHtml}${relHtml}
     <div class="actionbar">
       <button class="btn primary" id="bEdit">✏️ Modifica</button>
       <button class="btn" id="bDup">⧉ Duplica</button>
       <button class="btn danger" id="bDel">🗑 Elimina</button>
     </div>`;
+
+  // miniature e galleria
   let photoErr = false;
-  const needsGh = photos.some((p) => p.path && !p.data);
-  if (needsGh && !ghConfigured()) {
-    $('.photos').insertAdjacentHTML('afterend', '<p class="hint">⚠️ Le foto sono nel repository GitHub: configura la sincronizzazione in ⚙️ Impostazioni per vederle.</p>');
+  if (gallery.some((g) => g.p.path && !g.p.data) && !ghConfigured()) {
+    $('.sect-media .actions').insertAdjacentHTML('beforebegin', '<p class="hint">⚠️ Foto e allegati sono nel repository GitHub: configura la sincronizzazione in ⚙️ Impostazioni per vederli.</p>');
   }
-  photos.forEach((p, i) => {
-    photoSrc(p).then((s) => { const im = $(`[data-ph-img="${i}"]`); if (im && s) im.src = s; })
+  gallery.forEach((g, n) => {
+    photoSrc(g.p).then((s) => { const im = $(`[data-g-img="${n}"]`); if (im && s) im.src = s; })
       .catch((e) => {
-        const im = $(`[data-ph-img="${i}"]`); if (im) { im.parentElement.classList.add('broken'); im.parentElement.title = e.message; }
-        if (!photoErr) { photoErr = true; toast(/404/.test(e.message) ? `Foto non trovata su GitHub: ${p.path}` : `Errore foto: ${e.message}`); }
+        const im = $(`[data-g-img="${n}"]`); if (im) { im.parentElement.classList.add('broken'); im.parentElement.title = e.message; }
+        if (!photoErr) { photoErr = true; toast(/404/.test(e.message) ? `Foto non trovata su GitHub: ${g.p.path}` : `Errore foto: ${e.message}`); }
       });
   });
-  $('#app').querySelectorAll('[data-ph]').forEach((b) => b.onclick = () => openViewer(it, Number(b.dataset.ph)));
-  $('#app').querySelectorAll('.card').forEach((c) => c.onclick = () => go(`/item/${c.dataset.id}`));
+  const galItems = gallery.map((g) => ({
+    load: () => photoSrc(g.p),
+    caption: [g.kind === 'fi' ? g.p.name : g.p.caption, g.p.date ? fmtDate(g.p.date) : ''].filter(Boolean).join(' · '),
+    del: () => (g.kind === 'ph' ? deletePhoto(it, g.i) : deleteFile(it, g.i))
+  }));
+  $('#app').querySelectorAll('[data-g]').forEach((b) => b.onclick = () => openGallery(galItems, Number(b.dataset.g)));
+  if (it.pos && data.map) mapImageSrc().then((s) => { const im = $('#miniImg'); if (im && s) im.src = s; }).catch(() => {});
+  if ($('#bPlace')) $('#bPlace').onclick = () => { ui.placeId = it.id; go('/mappa'); };
+  if ($('#miniMap')) $('#miniMap').onclick = () => { ui.focusId = it.id; go('/mappa'); };
+  $('#app').querySelectorAll('[data-copy]').forEach((b) => b.onclick = async () => {
+    try { await navigator.clipboard.writeText(b.dataset.copy); toast('Copiato'); } catch { toast(b.dataset.copy); }
+  });
+  $('#app').querySelectorAll('.card').forEach((cd) => cd.onclick = () => go(`/item/${cd.dataset.id}`));
   $('#fPhoto').onchange = (e) => addPhotos(it, [...e.target.files]);
   $('#fFile').onchange = (e) => addFiles(it, [...e.target.files]);
   $('#app').querySelectorAll('[data-file]').forEach((b) => b.onclick = () => openFile(it.files[Number(b.dataset.file)]));
   $('#app').querySelectorAll('[data-delfile]').forEach((b) => b.onclick = () => deleteFile(it, Number(b.dataset.delfile)));
+  $('#bNewProc').onclick = () => { ui.newRel = it.id; go('/new/istruzioni'); };
+  if ($('#selProc')) $('#selProc').onchange = (e) => {
+    const pid = e.target.value; if (!pid) return;
+    it.rel = [...new Set([...(it.rel || []), pid])]; it.updated = new Date().toISOString();
+    persist(); toast('Procedura collegata'); renderItem(it.id);
+  };
   $('#bEdit').onclick = () => go(`/edit/${it.id}`);
   $('#bDup').onclick = () => {
     const copy = JSON.parse(JSON.stringify(it));
-    copy.id = uid(); copy.title += ' (copia)'; copy.log = []; copy.photos = []; copy.files = []; copy.updated = new Date().toISOString();
+    copy.id = uid(); copy.title += ' (copia)'; copy.log = []; copy.photos = []; copy.files = []; delete copy.pos; copy.updated = new Date().toISOString();
     data.items.push(copy); persist(); go(`/edit/${copy.id}`);
   };
   $('#bDel').onclick = () => {
@@ -1073,6 +1140,12 @@ function renderEdit(id, presetCat) {
     : data.items.find((i) => i.id === id);
   if (!it) return go('/');
   if (isNew && ui.draft) { Object.assign(it, ui.draft); ui.draft = null; }
+  if (isNew && ui.newRel) {
+    const base = data.items.find((i) => i.id === ui.newRel);
+    it.rel = [ui.newRel];
+    if (base) { it.room = base.room || it.room; it.title = `Procedura – ${base.title}`; it.howto = { per: base.id }; }
+    ui.newRel = null;
+  }
   $('#pageTitle').textContent = isNew ? 'Nuova scheda' : 'Modifica';
   const opt = (list, sel) => list.map((o) => `<option value="${esc(o.id ?? o)}" ${(o.id ?? o) === sel ? 'selected' : ''}>${esc(o.icon ? o.icon + ' ' + o.label : o.label ?? o)}</option>`).join('');
   const rooms = [...new Set(data.items.map((i) => i.room).filter(Boolean))].sort();
@@ -1093,7 +1166,7 @@ function renderEdit(id, presetCat) {
   <form id="f" class="panel">
     <div class="field"><label>Titolo *</label><input name="title" required value="${esc(it.title)}" placeholder="es. Piantana"></div>
     <div class="row2">
-      <div class="field" data-hidefor="${HIDE_FOR.room.join(' ')}"><label>Stanza</label><input name="room" list="roomList" value="${esc(it.room)}" placeholder="es. Salone"><datalist id="roomList">${rooms.map((r) => `<option value="${esc(r)}">`).join('')}</datalist></div>
+      <div class="field" data-hidefor="${HIDE_FOR.room.join(' ')}"><label>Stanza</label>${roomSelectHtml(it.room)}</div>
       <div class="field"><label>Categoria</label><select name="cat">${opt(CATS, it.cat)}</select></div>
     </div>
     <div class="row2">
@@ -1155,6 +1228,7 @@ function renderEdit(id, presetCat) {
     applyCatView(e.target.value);
   };
   applyCatView(it.cat);
+  wireRoomSelect();
   $('#addDish').onclick = () => { $('#dishes').insertAdjacentHTML('beforeend', rowDish()); wireRm(); };
   $('#addSpec').onclick = () => { $('#specs').insertAdjacentHTML('beforeend', rowSpec()); wireRm(); };
   $('#addLog').onclick = () => { $('#logs').insertAdjacentHTML('beforeend', rowLog()); wireRm(); };
@@ -1183,7 +1257,7 @@ function renderEdit(id, presetCat) {
       groups[g] = Object.keys(o).length ? o : undefined;
     });
     Object.assign(it, {
-      title: get('title'), cat: get('cat'), status: get('status'), house: get('house'), room: get('room'),
+      title: get('title'), cat: get('cat'), status: get('status'), house: get('house'), room: get('room') === '__new' ? '' : get('room'),
       brand: get('brand'), model: get('model'), code: get('code'), date: get('date'), expiry: get('expiry'),
       supplier: get('supplier'), price: get('price'), rating: get('rating') ? Number(get('rating')) : null,
       notes: get('notes'), ...groups,
@@ -1289,6 +1363,7 @@ function renderSettings() {
         : '<p class="hint">Niente per ora. Nell\'assistente scrivi per esempio: "quando dico funzionante intendo OK". Impara anche da solo quando scegli una delle alternative che ti propone.</p>';
     })()}
   </div>
+  ${roomsPanelHtml()}
   <div class="panel">
     <h2>Case</h2>
     <form id="fh">
@@ -1383,6 +1458,7 @@ function renderSettings() {
     if (!confirm('Disattivare la password? I dati di questo dispositivo torneranno leggibili senza password.')) return;
     await removePassword(); toast('Password disattivata'); renderSettings();
   };
+  wireRoomsPanel(renderSettings);
   $('#app').querySelectorAll('[data-forget]').forEach((b) => b.onclick = () => {
     const L = data.learn || {};
     delete (b.dataset.forget === 't' ? L.targets : L.words)[b.dataset.k];

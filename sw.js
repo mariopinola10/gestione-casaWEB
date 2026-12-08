@@ -1,6 +1,6 @@
 // Service worker: cache dell'app per uso offline.
 // Aumenta CACHE quando pubblichi una nuova versione.
-const CACHE = 'casa-v1.10.0';
+const CACHE = 'casa-v1.11.0';
 const ASSETS = [
   './',
   './index.html',
@@ -8,6 +8,7 @@ const ASSETS = [
   './app.js',
   './assistant.js',
   './seeds.js',
+  './extra.js',
   './manifest.webmanifest',
   './data/seed.json',
   './icons/icon-192.png',
