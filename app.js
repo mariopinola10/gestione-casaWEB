@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.14.0';
+const APP_VERSION = '1.15.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -71,6 +71,7 @@ const GROUPS = {
     title: 'Punto luce Crestron / comando', icon: '🎛️', openFor: ['illuminazione', 'domotica'], showFor: ['illuminazione', 'domotica'],
     fields: [
       ['nomeCrestron', 'Nome Crestron (da script)'], ['tipo', 'Tipo comando', 'Dimmer, On/Off, Scena, RGB, Persiana…'],
+      ['ip', 'Indirizzo IP', '192.168.1.x'], ['ipid', 'IP-ID', 'es. 0x06'], ['porta', 'Porta', 'es. 41794'], ['cresnet', 'ID Cresnet', 'es. 0A'],
       ['modulo', 'Modulo / canale', 'es. DIN-1DIM4 ch2'], ['joinCmd', 'Join comando (CIP)'], ['joinFb', 'Join feedback (CIP)'],
       ['joinXml', 'Join XML'], ['joinAp2', 'Join AP2 / EISC'], ['haEntity', 'Entità Home Assistant'], ['script', 'Script bridge']
     ]
@@ -153,7 +154,13 @@ function supplierCard(name) {
   const n = (name || '').trim().toLowerCase();
   return n ? data.items.find((i) => i.cat === 'fornitori' && i.title.trim().toLowerCase() === n) : null;
 }
-const groupVisible = (g, it) => !GROUPS[g].showFor || GROUPS[g].showFor.includes(catBase(it.cat)) || Object.values(it[g] || {}).some(Boolean);
+// Modello della categoria (Impostazioni → Categorie → 🧩 Campi): sezioni visibili e campi personalizzati
+function tplOf(cat) { return (data.templates && data.templates[cat]) || {}; }
+const groupDefault = (g, cat) => !GROUPS[g].showFor || GROUPS[g].showFor.includes(catBase(cat));
+const groupVisible = (g, it) => {
+  const t = tplOf(it.cat);
+  return (Array.isArray(t.groups) ? t.groups.includes(g) : groupDefault(g, it.cat)) || Object.values(it[g] || {}).some(Boolean);
+};
 const fieldLabel = (g, k) => (GROUPS[g].fields.find((f) => f[0] === k) || [k, k])[1];
 function datesOf(it) {
   const out = [];
@@ -353,17 +360,31 @@ function migratePersiane() {
   data.seeds.push('cat-persiane-v1');
   return true;
 }
+// Una volta sola: IP e ID Cresnet delle schede Crestron passano dai dati tecnici ai campi della sezione Crestron
+function migrateCtrlIp() {
+  data.seeds = data.seeds || [];
+  if (data.seeds.includes('ctrl-ip-v1')) return false;
+  data.items.forEach((i) => {
+    const sp = i.specs || [];
+    const ip = (sp.find((x) => /^ip$/i.test(x.k)) || {}).v, cn = (sp.find((x) => /^cresnet id$/i.test(x.k)) || {}).v;
+    const ipv = ip && (String(ip).match(/\b\d{1,3}(\.\d{1,3}){3}\b/) || [])[0];
+    if (ipv || cn) { i.ctrl = { ...(i.ctrl || {}) }; if (ipv && !i.ctrl.ip) i.ctrl.ip = ipv; if (cn && !i.ctrl.cresnet) i.ctrl.cresnet = cn; i.updated = new Date().toISOString(); }
+  });
+  data.seeds.push('ctrl-ip-v1');
+  return true;
+}
 function applySeeds() {
   const migr = migratePersiane();
   if (!SEEDS.__extra && Array.isArray(window.EXTRA_SEEDS)) { SEEDS.push(...window.EXTRA_SEEDS); SEEDS.__extra = true; }
   data.seeds = data.seeds || [];
   const posAdded = applySeedPositions();
   const add = SEEDS.filter((x) => !data.seeds.includes(x.id));
-  if (!add.length) return posAdded || migr;
+  if (!add.length) return migrateCtrlIp() || posAdded || migr;
   add.forEach((x) => {
     if (!data.items.some((i) => i.id === x.id)) data.items.push({ ...JSON.parse(JSON.stringify(x)), house: data.houses[0], updated: new Date().toISOString() });
     data.seeds.push(x.id);
   });
+  migrateCtrlIp();
   return true;
 }
 
@@ -507,6 +528,7 @@ function mergeData(local, remote) {
   };
   const map = !L.map ? R.map : !R.map ? L.map : ((L.map.updated || '') >= (R.map.updated || '') ? L.map : R.map);
   const out = { ...R, ...L, items, deleted, houses: union(L.houses, R.houses), seeds: union(L.seeds, R.seeds), learn };
+  if (L.templates || R.templates) out.templates = { ...(R.templates || {}), ...(L.templates || {}) };
   if (L.rooms || R.rooms) out.rooms = union(L.rooms, R.rooms);
   if (catsById.size) out.cats = [...catsById.values()];
   if (map) out.map = map; else delete out.map;
@@ -826,7 +848,7 @@ function route() {
 
 /* ---------- Lista ---------- */
 function groupText(it) {
-  return Object.keys(GROUPS).map((g) => Object.values(it[g] || {}).join(' ')).join(' ');
+  return Object.keys(GROUPS).map((g) => Object.values(it[g] || {}).join(' ')).join(' ') + ' ' + Object.values(it.extra || {}).join(' ');
 }
 function inScope(it) {
   return (ui.house === 'tutte' || it.house === ui.house) && (ui.room === 'tutte' || (it.room || '') === ui.room);
@@ -1075,7 +1097,7 @@ function renderItem(id) {
   const copyable = (v) => `<span class="mono">${esc(v)}</span> <button type="button" class="btn tiny" data-copy="${esc(v)}" aria-label="Copia">📋</button>`;
   const haRows = [['Entità HA', ctrl.haEntity ? copyable(ctrl.haEntity) : '', true], ['Script bridge (AADS)', ctrl.script ? copyable(ctrl.script) : '', true],
     ['Script AP2', ((ctrl.joinAp2 || '').match(/\(([^)]+\.py)\)/) || [])[1] ? copyable(ctrl.joinAp2.match(/\(([^)]+\.py)\)/)[1]) : '', true]].filter((r) => r[1]);
-  const crRows = grpRows('ctrl', ['nomeCrestron', 'tipo', 'modulo', 'joinCmd', 'joinFb', 'joinXml', 'joinAp2']);
+  const crRows = grpRows('ctrl', ['nomeCrestron', 'tipo', 'ip', 'ipid', 'porta', 'cresnet', 'modulo', 'joinCmd', 'joinFb', 'joinXml', 'joinAp2']);
   const autoBody = sub('🏠', 'Home Assistant', haRows, 'ha') + sub('🎛️', 'Crestron', crRows, 'cr');
   const autoHtml = autoBody || ['illuminazione', 'domotica'].includes(it.cat) ? panel('auto', '🤖 Automazione', autoBody || hint('Nome in Home Assistant, script e join: aggiungili da ✏️ Modifica.')) : '';
 
@@ -1146,6 +1168,10 @@ function renderItem(id) {
   // Altri dettagli (manutenzione, ricambio, contatti, auto, ristorante…)
   const otherGroups = Object.keys(GROUPS).filter((g) => !['fixture', 'dimmer', 'lamp', 'ctrl'].includes(g));
   const otherHtml = otherGroups.map((g) => { const r = grpRows(g); return r.length ? panel(`g-${g}`, `${GROUPS[g].icon} ${esc(GROUPS[g].title)}`, kvHtml(r)) : ''; }).join('');
+  const xf = tplOf(it.cat).fields || [], xv = it.extra || {};
+  const xRows = [...xf.filter((f) => xv[f.k]).map((f) => [f.label, fmtExtra(f, xv[f.k]), true]),
+    ...Object.keys(xv).filter((k) => xv[k] && !xf.some((f) => f.k === k)).map((k) => [k, esc(xv[k]), true])];
+  const extraHtml = xRows.length ? panel('extra', `📋 ${esc(catOf(it.cat).label)}: altri dati`, kvHtml(xRows)) : '';
   const dishes = it.dishes || [];
   const dishesHtml = isRist || dishes.length ? panel('dishes', '🍝 Piatti', `
       ${dishes.length ? `<ul class="dishes">${dishes.map((x, i) => `<li><div class="dn"><b>${esc(x.name)}</b>${x.note ? `<small>${esc(x.note)}</small>` : ''}</div><div class="dp">${x.price ? esc(x.price) : ''}${x.rating ? `<span class="stars">${'★'.repeat(x.rating)}${'☆'.repeat(5 - x.rating)}</span>` : ''}</div><button class="btn small" data-deldish="${i}" aria-label="Elimina piatto">✕</button></li>`).join('')}</ul>` : hint('Nessun piatto registrato.')}
@@ -1174,7 +1200,7 @@ function renderItem(id) {
       ${mapMini}
     </section>
     ${elecHtml}${autoHtml}${worksHtml}${mediaHtml}${logHtml}${notesHtml}${procHtml}
-    ${otherHtml}${dishesHtml}${specsHtml}${linksHtml}${relHtml}
+    ${extraHtml}${otherHtml}${dishesHtml}${specsHtml}${linksHtml}${relHtml}
     <div class="actionbar">
       <button class="btn primary" id="bEdit">✏️ Modifica</button>
       <button class="btn" id="bDup">⧉ Duplica</button>
@@ -1267,6 +1293,25 @@ function renderItem(id) {
 function rowSpec(s = { k: '', v: '' }) {
   return `<div class="r"><input placeholder="Voce (es. Potenza)" value="${esc(s.k)}" data-k><input placeholder="Valore" value="${esc(s.v)}" data-v><button type="button" class="btn small" data-rm>✕</button></div>`;
 }
+const XTYPES = [['text', 'Testo'], ['number', 'Numero'], ['date', 'Data'], ['url', 'Link'], ['tel', 'Telefono'], ['email', 'Email']];
+function renderExtraFields(cat, vals) {
+  const box = $('#xtraFields'); if (!box) return;
+  const fields = tplOf(cat).fields || [];
+  box.closest('[data-xtra]').hidden = !fields.length;
+  box.innerHTML = fields.map((f) => `<div class="field"><label>${esc(f.label)}</label><input data-x="${esc(f.k)}" type="${f.type === 'date' ? 'date' : f.type === 'number' ? 'text' : 'text'}" ${f.type === 'number' ? 'inputmode="decimal"' : ''} value="${esc(vals[f.k] || '')}" placeholder="${esc(f.ph || '')}"></div>`).join('');
+}
+function readExtraFields() {
+  const o = {};
+  document.querySelectorAll('#xtraFields [data-x]').forEach((inp) => { o[inp.dataset.x] = inp.value.trim(); });
+  return o;
+}
+function fmtExtra(f, v) {
+  if (f.type === 'date') return esc(fmtDate(v));
+  if (f.type === 'url') return `<a href="${esc(/^https?:/i.test(v) ? v : 'https://' + v)}" target="_blank" rel="noopener">${esc(v)} ↗</a>`;
+  if (f.type === 'tel') return `<a href="tel:${esc(v.replace(/\s+/g, ''))}">${esc(v)}</a>`;
+  if (f.type === 'email') return `<a href="mailto:${esc(v)}">${esc(v)}</a>`;
+  return esc(v);
+}
 function rowLog(l = { date: today(), text: '' }) {
   return `<div class="r log"><input type="date" value="${esc(l.date)}" data-d><input placeholder="Km" value="${esc(l.km || '')}" data-km class="only-auto" inputmode="numeric"><input placeholder="Costo" value="${esc(l.cost || '')}" data-c inputmode="decimal"><input placeholder="Cosa è stato fatto" value="${esc(l.text)}" data-t><input placeholder="Chi (fornitore)" value="${esc(byName(l.by))}" data-by list="peopleList"><button type="button" class="btn small" data-rm>✕</button></div>`;
 }
@@ -1322,11 +1367,12 @@ function renderEdit(id, presetCat) {
   const groupForm = Object.entries(GROUPS).map(([g, def]) => {
     const vals = it[g] || {};
     const hasVals = Object.values(vals).some(Boolean);
-    return `<details class="grp" data-grp="${g}" ${hasVals || def.openFor.includes(catBase(it.cat)) ? 'open' : ''} ${groupVisible(g, it) ? '' : 'hidden'}>
+    return `<details class="grp" data-grp="${g}" ${hasVals || def.openFor.includes(catBase(it.cat)) || (tplOf(it.cat).groups || []).includes(g) ? 'open' : ''} ${groupVisible(g, it) ? '' : 'hidden'}>
       <summary>${def.icon} ${esc(def.title)}</summary>
       <div class="grid2">${def.fields.map((f) => `<div class="field"><label>${esc(f[1])}</label>${fieldInput(g, f, vals[f[0]])}</div>`).join('')}</div>
     </details>`;
   }).join('');
+  const extraForm = `<details class="grp" data-xtra open hidden><summary>📋 Campi della categoria</summary><div class="grid2" id="xtraFields"></div></details>`;
   $('#app').innerHTML = `
   <form id="f" class="panel">
     <div class="field"><label>Titolo *</label><input name="title" required value="${esc(it.title)}" placeholder="es. Piantana"></div>
@@ -1343,7 +1389,7 @@ function renderEdit(id, presetCat) {
       <div class="field"><label>Modello</label><input name="model" value="${esc(it.model)}"></div>
     </div>
     <div class="field" data-hidefor="${HIDE_FOR.code.join(' ')}"><label>Codice / numero di serie</label><input name="code" value="${esc(it.code)}"></div>
-    ${groupForm}
+    ${groupForm}${extraForm}
     <div class="row2">
       <div class="field"><label data-datelabel>Data (acquisto/installazione)</label><input type="date" name="date" value="${esc(it.date)}"></div>
       <div class="field" data-hidefor="${HIDE_FOR.expiry.join(' ')}"><label>Scadenza (garanzia, sostituzione…)</label><input type="date" name="expiry" value="${esc(it.expiry)}"></div>
@@ -1404,10 +1450,12 @@ function renderEdit(id, presetCat) {
     }
     prevCat = e.target.value;
     $('#app').querySelectorAll('[data-grp]').forEach((el) => { el.hidden = !groupVisible(el.dataset.grp, { ...it, cat: e.target.value }); });
+    renderExtraFields(e.target.value, { ...(it.extra || {}), ...readExtraFields() });
     if (e.target.value === 'istruzioni') $('[data-steps]').hidden = false;
     applyCatView(e.target.value);
   };
   applyCatView(it.cat);
+  renderExtraFields(it.cat, it.extra || {});
   wireRoomSelect();
   wireEditMap(it);
   $('#addDish').onclick = () => { $('#dishes').insertAdjacentHTML('beforeend', rowDish()); wireRm(); };
@@ -1437,6 +1485,9 @@ function renderEdit(id, presetCat) {
       $('#app').querySelectorAll(`[data-g="${g}"]`).forEach((inp) => { if (inp.value.trim()) o[inp.dataset.gk] = inp.value.trim(); });
       groups[g] = Object.keys(o).length ? o : undefined;
     });
+    const extra = { ...(it.extra || {}), ...readExtraFields() };
+    Object.keys(extra).forEach((k) => { if (!extra[k]) delete extra[k]; });
+    if (Object.keys(extra).length) it.extra = extra; else delete it.extra;
     Object.assign(it, {
       title: get('title'), cat: get('cat'), status: get('status'), house: get('house'), room: get('room') === '__new' ? '' : get('room'),
       brand: get('brand'), model: get('model'), code: get('code'), date: get('date'), expiry: get('expiry'),

@@ -186,7 +186,7 @@ function mapFilters() {
   const out = [['tutto', 'Tutto', '']];
   if (keys.has('luci')) out.push(['luci', catOf('illuminazione').label, catOf('illuminazione').icon]);
   if (keys.has('persiane')) out.push(['persiane', 'Persiane', 'svg']);
-  CATS.forEach((c) => { if (keys.has(c.id) && c.id !== 'illuminazione') out.push([c.id, c.label, c.icon]); });
+  CATS.forEach((c) => { if (keys.has(c.id) && !['illuminazione', 'persiane'].includes(c.id)) out.push([c.id, c.label, c.icon]); });
   return out;
 }
 // categorie che non hanno senso sulla piantina
@@ -275,7 +275,7 @@ function renderMap() {
     </div>` : ''}
     <div class="mapwrap ${editing ? 'editing' : ''} ${placing ? 'placing' : ''}" id="mapWrap">
       <img id="mapImg" alt="Piantina della casa">
-      ${visible.map((i) => `<button class="mdot ${dotClass(i)} ${ui.focusId === i.id ? 'focus' : ''}" data-dot="${esc(i.id)}" style="left:${i.pos.x}%;top:${i.pos.y}%" title="${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}" aria-label="${esc(i.title)}">${dotIcon(i)}</button>`).join('')}
+      ${visible.map((i) => `<button class="mdot ${dotClass(i)} ${ui.focusId === i.id ? 'focus' : ''}" data-dot="${esc(i.id)}" style="left:${i.pos.x}%;top:${i.pos.y}%" data-tip="${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}" aria-label="${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}">${dotIcon(i)}</button>`).join('')}
       <div class="mpop" id="mapPop" hidden></div>
     </div>
     <p class="hint">${visible.length} punti sulla mappa · tocca un punto per aprire la scheda${editing ? '' : ' · ✋ Sposta punti per modificarli'}.</p>
@@ -447,6 +447,7 @@ function catsPanelHtml() {
       <button type="button" class="caticon" data-cicon="${esc(c.id)}" aria-label="Cambia icona">${c.icon}</button>
       <input class="catlabel" data-clabel="${esc(c.id)}" value="${esc(c.label)}" aria-label="Nome categoria">
       <span class="hint">${count(c.id)}</span>
+      <button type="button" class="btn tiny" data-ctpl="${esc(c.id)}" title="Sezioni e campi della scheda">🧩 Campi</button>
       ${c.custom ? `<select class="catlike" data-clike="${esc(c.id)}" aria-label="Campi come">${likeOpts(c.like)}</select><button type="button" class="btn tiny danger" data-cdel="${esc(c.id)}" aria-label="Elimina">✕</button>` : ''}
     </li>`).join('')}</ul>
     <button type="button" class="btn primary small" id="bNewCat">➕ Nuova categoria</button>
@@ -496,6 +497,7 @@ function wireCatsPanel(rerender) {
     rerender();
   });
   $('#bNewCat').onclick = () => openCatDialog().then((cat) => { if (cat) rerender(); });
+  P.querySelectorAll('[data-ctpl]').forEach((b) => b.onclick = () => openTplDialog(b.dataset.ctpl).then((ok) => { if (ok) rerender(); }));
 }
 
 /* ---------- Finestra «Nuova categoria» con scelta icona e anteprima mappa ---------- */
@@ -551,5 +553,69 @@ function openCatDialog(opts = {}) {
       close(cat);
     };
     setTimeout(() => $('#cdName', dlg).focus(), 30);
+  });
+}
+
+
+/* ---------- Modello della categoria: sezioni visibili e campi personalizzati ---------- */
+function openTplDialog(catId) {
+  return new Promise((resolve) => {
+    const c = catOf(catId);
+    const t = tplOf(catId);
+    const groupsOn = Array.isArray(t.groups) ? t.groups : Object.keys(GROUPS).filter((g) => groupDefault(g, catId));
+    let fields = (t.fields || []).map((f) => ({ ...f }));
+    const dlg = document.createElement('div');
+    dlg.className = 'modal'; dlg.id = 'tplDialog';
+    const fieldRow = (f, i) => `<div class="tplrow" data-fi="${i}">
+      <input data-fl value="${esc(f.label)}" placeholder="Nome del campo (es. Misura)">
+      <select data-ft>${XTYPES.map(([v, l]) => `<option value="${v}" ${f.type === v ? 'selected' : ''}>${l}</option>`).join('')}</select>
+      <button type="button" class="btn tiny" data-fup="${i}" ${i ? '' : 'disabled'} aria-label="Su">↑</button>
+      <button type="button" class="btn tiny danger" data-fdel="${i}" aria-label="Elimina campo">✕</button></div>`;
+    const draw = () => {
+      $('#tplFields', dlg).innerHTML = fields.length ? fields.map(fieldRow).join('') : '<p class="hint">Nessun campo personalizzato.</p>';
+      dlg.querySelectorAll('[data-fdel]').forEach((b) => b.onclick = () => { sync(); fields.splice(+b.dataset.fdel, 1); draw(); });
+      dlg.querySelectorAll('[data-fup]').forEach((b) => b.onclick = () => { sync(); const i = +b.dataset.fup; [fields[i - 1], fields[i]] = [fields[i], fields[i - 1]]; draw(); });
+    };
+    const sync = () => dlg.querySelectorAll('.tplrow').forEach((r) => {
+      const f = fields[+r.dataset.fi]; if (!f) return;
+      f.label = $('[data-fl]', r).value.trim(); f.type = $('[data-ft]', r).value;
+    });
+    dlg.innerHTML = `<form class="modalbox" autocomplete="off">
+      <h2>🧩 Modello: ${c.icon} ${esc(c.label)}</h2>
+      <p class="hint">Scegli quali sezioni compaiono nelle schede di questa categoria e aggiungi i campi che ti servono. I dati già inseriti non si perdono: una sezione nascosta ricompare nelle schede in cui è compilata.</p>
+      <label class="lbl">Sezioni</label>
+      <div class="tplgroups">${Object.entries(GROUPS).map(([g, def]) => `<label class="chk"><input type="checkbox" data-tg="${g}" ${groupsOn.includes(g) ? 'checked' : ''}> ${def.icon} ${esc(def.title)}</label>`).join('')}</div>
+      <label class="lbl">Campi personalizzati</label>
+      <div id="tplFields"></div>
+      <button type="button" class="btn small" id="tplAdd">＋ Aggiungi campo</button>
+      <div class="actions">
+        <button type="button" class="btn small" id="tplReset">Ripristina predefinito</button>
+        <span style="flex:1"></span>
+        <button type="button" class="btn" id="tplCancel">Annulla</button><button type="submit" class="btn primary">Salva modello</button>
+      </div>
+    </form>`;
+    document.body.appendChild(dlg); document.body.classList.add('noscroll');
+    const close = (v) => { dlg.remove(); document.body.classList.remove('noscroll'); resolve(v); };
+    draw();
+    $('#tplAdd', dlg).onclick = () => { sync(); fields.push({ k: '', label: '', type: 'text' }); draw(); const ins = dlg.querySelectorAll('[data-fl]'); ins[ins.length - 1].focus(); };
+    $('#tplCancel', dlg).onclick = () => close(false);
+    dlg.onclick = (e) => { if (e.target === dlg) close(false); };
+    $('#tplReset', dlg).onclick = () => {
+      if (!confirm(`Ripristinare il modello predefinito di «${c.label}»? I campi personalizzati spariscono dal modulo, ma i valori già scritti nelle schede restano.`)) return;
+      data.templates = { ...(data.templates || {}) }; delete data.templates[catId]; persist(); toast('Modello predefinito ripristinato'); close(true);
+    };
+    $('form', dlg).onsubmit = (e) => {
+      e.preventDefault(); sync();
+      const used = new Set();
+      const out = fields.filter((f) => f.label).map((f) => {
+        let k = f.k || (norm(f.label).replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'campo');
+        while (used.has(k)) k += '_2';
+        used.add(k);
+        return { k, label: f.label, type: f.type || 'text' };
+      });
+      const groups = [...dlg.querySelectorAll('[data-tg]')].filter((x) => x.checked).map((x) => x.dataset.tg);
+      data.templates = { ...(data.templates || {}), [catId]: { groups, fields: out, updated: new Date().toISOString() } };
+      persist(); toast(`Modello di «${c.label}» salvato`); close(true);
+    };
   });
 }
