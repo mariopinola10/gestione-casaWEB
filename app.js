@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.16.0';
+const APP_VERSION = '1.16.1';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -544,7 +544,7 @@ async function ghPull(force = false, quiet = false) {
   try {
     const remote = await ghFetchRemote();
     if (!remote) { if (!quiet) toast(`File non trovato: controlla utente, repository (${cfg.repo}), branch (${cfg.branch}) e permessi del token`); updateSyncBadge(); return; }
-    if (quiet && remote.sha === meta.sha) { updateSyncBadge(); return; }   // nessuna novità
+    if (quiet && remote.sha === meta.sha) { if (applySeeds()) persist(); updateSyncBadge(); return; }   // nessuna novità
     const hadLocal = meta.dirty;
     const before = JSON.stringify(data.items);
     data = hadLocal ? mergeData(data, remote.data) : normalize(remote.data);
@@ -1745,7 +1745,8 @@ async function init() {
   setTimeout(deviceNotify, 2500);
   updateSyncBadge();
   applyCats();
-  if (!ghConfigured() || meta.dirty) { if (applySeeds()) persist(); }
+  // schede e migrazioni nuove: sempre, anche con GitHub configurato (il salvataggio unisce con il server)
+  if (applySeeds()) persist();
   route();
   if (ghConfigured()) { if (meta.dirty) ghPush(true); else ghPull(true, true); }
   maybeAutoloadAI();
