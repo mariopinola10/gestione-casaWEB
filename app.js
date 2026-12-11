@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.15.0';
+const APP_VERSION = '1.16.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -18,6 +18,7 @@ const CATS = [
   { id: 'sicurezza', label: 'Sicurezza', icon: '🚨' },
   { id: 'persiane', label: 'Persiane e tapparelle', icon: '🪟', like: 'domotica' },
   { id: 'zanzariere', label: 'Zanzariere', icon: '🦟', like: 'impianti' },
+  { id: 'rack', label: 'Rack, rete e AV', icon: '🗄️', like: 'domotica' },
   { id: 'contatti', label: 'Contatti', icon: '📞' },
   { id: 'fornitori', label: 'Fornitori', icon: '🏪' },
   { id: 'ricambi', label: 'Ricambi e acquisti', icon: '🔩' },
@@ -379,12 +380,12 @@ function applySeeds() {
   data.seeds = data.seeds || [];
   const posAdded = applySeedPositions();
   const add = SEEDS.filter((x) => !data.seeds.includes(x.id));
-  if (!add.length) return migrateCtrlIp() || posAdded || migr;
+  if (!add.length) return (migrateCtrlIp() | migrateRacks() | migrateLightPos2()) || posAdded || migr;
   add.forEach((x) => {
     if (!data.items.some((i) => i.id === x.id)) data.items.push({ ...JSON.parse(JSON.stringify(x)), house: data.houses[0], updated: new Date().toISOString() });
     data.seeds.push(x.id);
   });
-  migrateCtrlIp();
+  migrateCtrlIp(); migrateRacks(); migrateLightPos2();
   return true;
 }
 
@@ -529,6 +530,7 @@ function mergeData(local, remote) {
   const map = !L.map ? R.map : !R.map ? L.map : ((L.map.updated || '') >= (R.map.updated || '') ? L.map : R.map);
   const out = { ...R, ...L, items, deleted, houses: union(L.houses, R.houses), seeds: union(L.seeds, R.seeds), learn };
   if (L.templates || R.templates) out.templates = { ...(R.templates || {}), ...(L.templates || {}) };
+  if (L.racks || R.racks) { const m = new Map(); [...(R.racks || []), ...(L.racks || [])].forEach((r) => m.set(r.id, r)); out.racks = [...m.values()]; }
   if (L.rooms || R.rooms) out.rooms = union(L.rooms, R.rooms);
   if (catsById.size) out.cats = [...catsById.values()];
   if (map) out.map = map; else delete out.map;
@@ -843,6 +845,7 @@ function route() {
   if (view === 'ai') return renderAssistant();
   if (view === 'notifiche') return renderNotifications();
   if (view === 'mappa') return renderMap();
+  if (view === 'rack') return renderRack();
   renderList();
 }
 
@@ -972,6 +975,7 @@ function renderHome() {
       ${tile('/cat/aperti', '📌', 'Da fare', openN, openN ? 'warn' : '')}
       ${tile('/scadenze', '⏰', 'Scadenze', dueN, dueN ? 'warn' : '')}
       ${tile('/mappa', '🗺️', 'Mappa', n((i) => i.pos))}
+      ${tile('/rack', '🗄️', 'Rack', n((i) => i.rack && i.rack.id))}
       ${tile('/ai', '🤖', 'Assistente', '›')}
       ${tile('/cat/tutto', '🗂️', 'Tutte le schede', scope.length)}
     </div>
@@ -1063,7 +1067,8 @@ function renderItem(id) {
     ['Data', fmtDate(it.date)], ['Scadenza', fmtDate(it.expiry)],
     ['Fornitore', it.supplier ? (supplierCard(it.supplier) ? `<a href="#/item/${esc(supplierCard(it.supplier).id)}">${esc(it.supplier)}</a>` : esc(it.supplier)) : '', true], ['Prezzo', it.price],
     ['Valutazione', it.rating ? `<span class="stars">${'★'.repeat(it.rating)}${'☆'.repeat(5 - it.rating)}</span>` : '', true],
-    ['Tag', (it.tags || []).join(', ')]
+    ['Tag', (it.tags || []).join(', ')],
+    ['Rack', it.rack && it.rack.id ? `<a href="#/rack" data-gorack="${esc(it.rack.id)}">🗄️ ${esc(rackLabel(it))}</a>` : '', true]
   ].filter((r) => r[1]);
   const fmtVal = (g, k, v) => {
     const f = GROUPS[g].fields.find((x) => x[0] === k) || [];
@@ -1226,6 +1231,7 @@ function renderItem(id) {
   }));
   $('#app').querySelectorAll('[data-g]').forEach((b) => b.onclick = () => openGallery(galItems, Number(b.dataset.g)));
   if (it.pos && data.map) mapImageSrc().then((s) => { const im = $('#miniImg'); if (im && s) im.src = s; }).catch(() => {});
+  $('#app').querySelectorAll('[data-gorack]').forEach((a) => a.onclick = () => { ui.rackId = a.dataset.gorack; ui.rackSide = (it.rack && it.rack.side) || 'fronte'; });
   if ($('#bPlace')) $('#bPlace').onclick = () => { ui.placeId = it.id; go('/mappa'); };
   if ($('#miniMap')) $('#miniMap').onclick = () => { ui.focusId = it.id; go('/mappa'); };
   $('#app').querySelectorAll('[data-copy]').forEach((b) => b.onclick = async () => {
@@ -1412,6 +1418,7 @@ function renderEdit(id, presetCat) {
       <button type="button" class="btn small" id="addDish">＋ Piatto</button>
     </div>
     ${editMapHtml(it)}
+    ${editRackHtml(it)}
     <h3>🔗 Collegamenti con altre schede</h3>
     <div class="relchips" id="rels">${(it.rel || []).map((id) => { const o = data.items.find((i) => i.id === id); return o ? `<span class="chip" data-relid="${esc(id)}">${esc(itemLabel(o))} <button type="button" class="x" data-rmrel aria-label="Rimuovi">✕</button></span>` : ''; }).join('')}</div>
     <div class="relpick"><input id="relIn" list="relList" placeholder="Cerca una scheda da collegare…" autocomplete="off"><button type="button" class="btn small" id="addRel">＋ Collega</button>
@@ -1518,6 +1525,7 @@ function renderEdit(id, presetCat) {
     });
     if (it.cat === 'auto') (it.log || []).filter((l) => l.km).forEach((l) => bumpKm(it, l.km, l.date));
     if (ui.editPos) it.pos = ui.editPos; else if (ui.editPos === null) delete it.pos;
+    const rk = readRackForm(); if (rk) it.rack = rk; else if (rk === null) delete it.rack;
     ui.editPos = undefined;
     Object.keys(GROUPS).forEach((g) => { if (!it[g]) delete it[g]; });
     delete it.link;

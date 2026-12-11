@@ -1,4 +1,4 @@
-// Schede iniziali della domotica (Crestron e Home Assistant): aggiunte una sola volta, senza toccare le altre
+// Schede iniziali (domotica Crestron, Home Assistant, dispositivi del rack): aggiunte una sola volta, senza toccare le altre
 window.EXTRA_SEEDS = [
  {
   "cat": "domotica",
@@ -1277,5 +1277,423 @@ window.EXTRA_SEEDS = [
   "rel": [
    "crestron-sistema"
   ]
+ },
+ {
+  "id": "rack-dht22-alto",
+  "cat": "rack",
+  "title": "Sensore temperatura/umidità (alto)",
+  "brand": "Aosong",
+  "model": "DHT22 / AM2302",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "Collegato al GPIO4 del Raspberry Pi 5 (Home Assistant). Posizione prevista U1: oggi è sul ripiano a metà rack.",
+  "specs": [],
+  "tags": [
+   "rack",
+   "sensore"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte",
+   "u": 1,
+   "h": 1
+  }
+ },
+ {
+  "id": "rack-extron",
+  "cat": "rack",
+  "title": "Matrice AV Extron MAV 88",
+  "brand": "Extron",
+  "model": "MAV 88 AV",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "Matrice composita (SD) 8×8. Ingressi: 2 ricevitori tivùsat/SAT. Uscite: Studio, Camera, Cucina, Bagno padronale (video composito + audio L/R).\nSolo seriale (comandi SIS): oggi via MC2E/ST-COM, in futuro da Home Assistant con adattatore USB-RS232 FTDI.",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte",
+   "u": 5,
+   "h": 1
+  }
+ },
+ {
+  "id": "rack-nvr",
+  "cat": "rack",
+  "title": "NVR telecamere Reolink",
+  "brand": "Reolink",
+  "model": "RLN8-410",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "6 telecamere: 4 collegate direttamente in PoE, 1 cavo verso lo switch PoE in cucina (telecamere Cucina e Terrazzo).",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte",
+   "u": 9,
+   "h": 2
+  },
+  "ctrl": {
+   "ip": "192.168.1.64"
+  }
+ },
+ {
+  "id": "rack-ican",
+  "cat": "rack",
+  "title": "Ricevitore tivùsat",
+  "brand": "Telesystem",
+  "model": "i-CAN 4000S",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "Unicable user band 2 (1420 MHz). Il secondo ricevitore resta di scorta (user band 1).",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte",
+   "u": 12,
+   "h": 2
+  }
+ },
+ {
+  "id": "rack-sunray4",
+  "cat": "rack",
+  "title": "Decoder Sunray4 (Dreambox)",
+  "brand": "Sunray",
+  "model": "Sunray4 – OpenPLi 6.0",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "Stesso cavo SAT tramite partitore, Unicable user band 3.",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte",
+   "u": 12,
+   "h": 2
+  }
+ },
+ {
+  "id": "rack-appletv",
+  "cat": "rack",
+  "title": "Apple TV",
+  "brand": "Apple",
+  "model": "Apple TV",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte",
+   "u": 12,
+   "h": 2
+  }
+ },
+ {
+  "id": "rack-firestick",
+  "cat": "rack",
+  "title": "Fire TV Stick",
+  "brand": "Amazon",
+  "model": "Fire TV Stick",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte",
+   "u": 12,
+   "h": 2
+  }
+ },
+ {
+  "id": "rack-ripartitori",
+  "cat": "rack",
+  "title": "Ripartitori antenna e SAT",
+  "brand": "Fracarro",
+  "model": "MXST 226400 (previsto)",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "Distribuzione DTT + SAT alle 4 stanze con TV.",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte",
+   "u": 12,
+   "h": 2
+  }
+ },
+ {
+  "id": "rack-brovi",
+  "cat": "rack",
+  "title": "Router 5G Brovi (internet)",
+  "brand": "Brovi",
+  "model": "H155-386 5G CPE",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "Gateway internet con SIM, WiFi 6. Alto 181 mm: serve spazio sopra il ripiano.",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte",
+   "u": 16,
+   "h": 5
+  }
+ },
+ {
+  "id": "rack-tenda",
+  "cat": "rack",
+  "title": "Router Tenda",
+  "brand": "Tenda",
+  "model": "AC10U AC1200",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte",
+   "u": 16,
+   "h": 5
+  }
+ },
+ {
+  "id": "rack-dht22-denon",
+  "cat": "rack",
+  "title": "Sensore temperatura/umidità (sopra il Denon)",
+  "brand": "Aosong",
+  "model": "DHT22 / AM2302",
+  "room": "Rack / quadro",
+  "status": "da-fare",
+  "notes": "Secondo sensore: misura l'aria calda subito sopra il Denon.",
+  "specs": [],
+  "tags": [
+   "rack",
+   "sensore"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte",
+   "u": 22,
+   "h": 1
+  }
+ },
+ {
+  "id": "rack-denon",
+  "cat": "rack",
+  "title": "Sintoamplificatore Denon (Salone 5.1)",
+  "brand": "Denon",
+  "model": "AVR-X1800H DAB",
+  "room": "Rack / quadro",
+  "status": "da-comprare",
+  "notes": "Sostituisce il Rotel RSX-1550: 5.1 del salone sulle casse esistenti, radio DAB/FM, HEOS, controllo da Home Assistant.",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte",
+   "u": 23,
+   "h": 5
+  }
+ },
+ {
+  "id": "rack-dax88",
+  "cat": "rack",
+  "title": "Amplificatore multiroom Dayton DAX88",
+  "brand": "Dayton Audio",
+  "model": "DAX88",
+  "room": "Rack / quadro",
+  "status": "da-comprare",
+  "notes": "Sostituisce l'audio dell'AADS: zone Studio, Cucina, Camera padronale, Bagno padronale, Terrazzo, Bagno salone (pre-out 7-8).\nSpegnerlo la notte con una presa smart (standby circa 23 W).",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte",
+   "u": 31,
+   "h": 3
+  }
+ },
+ {
+  "id": "rack-switch",
+  "cat": "rack",
+  "title": "Switch di rete D-Link 16 porte",
+  "brand": "D-Link",
+  "model": "DGS-1016D",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "Montato sui montanti posteriori. Unità (U) da confermare.",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "retro"
+  }
+ },
+ {
+  "id": "rack-ciabatta-14",
+  "cat": "rack",
+  "title": "Ciabatta retro (carichi leggeri)",
+  "brand": "",
+  "model": "",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "Rete, Extron, ricevitori, Raspberry Pi.",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "retro",
+   "u": 14,
+   "h": 1
+  }
+ },
+ {
+  "id": "rack-ciabatta-22",
+  "cat": "rack",
+  "title": "Ciabatta retro (Denon)",
+  "brand": "",
+  "model": "",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "retro",
+   "u": 22,
+   "h": 1
+  }
+ },
+ {
+  "id": "rack-rotel",
+  "cat": "rack",
+  "title": "Sintoamplificatore Rotel",
+  "brand": "Rotel",
+  "model": "RSX-1550",
+  "room": "Rack / quadro",
+  "status": "da-verificare",
+  "notes": "Esce dal rack quando arriva il Denon (circa 100 W a riposo).",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte"
+  }
+ },
+ {
+  "id": "rack-sony-cbx",
+  "cat": "rack",
+  "title": "Sony CBX-H11 (accensione TV salone)",
+  "brand": "Sony",
+  "model": "CBX-H11/1",
+  "room": "Rack / quadro",
+  "status": "ok",
+  "notes": "Tra l'uscita HDMI del Rotel e la TV del salone, comandato dall'ST-COM: accende la TV e passa il segnale HDMI.",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte"
+  }
+ },
+ {
+  "id": "rack-aironet",
+  "cat": "rack",
+  "title": "Access point Cisco (WiFi «crestron»)",
+  "brand": "Cisco",
+  "model": "Aironet 1240AG",
+  "room": "Rack / quadro",
+  "status": "da-verificare",
+  "notes": "WiFi dedicato Crestron. L'iPad funziona anche sul WiFi normale: probabilmente non serve più.",
+  "specs": [],
+  "tags": [
+   "rack"
+  ],
+  "log": [],
+  "photos": [],
+  "rack": {
+   "id": "sx",
+   "side": "fronte"
+  },
+  "ctrl": {
+   "ip": "192.168.1.2"
+  }
  }
 ];

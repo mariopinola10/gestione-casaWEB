@@ -619,3 +619,146 @@ function openTplDialog(catId) {
     };
   });
 }
+
+/* ---------- Rack: vista per unità (U1 in alto) con i dispositivi e le loro foto ---------- */
+const DEFAULT_RACKS = [
+  { id: 'sx', name: 'Rack sinistra – AV e rete', units: 43 },
+  { id: 'dx', name: 'Rack destra – quadro DIN-AP2', units: 12 }
+];
+function racksAll() { return Array.isArray(data.racks) && data.racks.length ? data.racks : DEFAULT_RACKS; }
+function rackOf(id) { return racksAll().find((r) => r.id === id) || racksAll()[0]; }
+function rackLabel(it) {
+  const p = it.rack; if (!p || !p.id) return '';
+  const r = rackOf(p.id);
+  const u = p.u ? (p.h > 1 ? `U${p.u}–U${p.u + p.h - 1}` : `U${p.u}`) : 'U da definire';
+  return `${r.name} · ${u}${p.side === 'retro' ? ' · retro' : ''}`;
+}
+// Una volta sola: dispositivi Crestron e Home Assistant già presenti vanno nei rack
+function migrateRacks() {
+  data.seeds = data.seeds || [];
+  if (data.seeds.includes('rack-v1')) return false;
+  const set = (id, pos) => { const it = data.items.find((i) => i.id === id); if (it && !it.rack) { it.rack = pos; it.updated = new Date().toISOString(); } };
+  set('home-assistant', { id: 'sx', side: 'fronte', u: 16, h: 5 });
+  ['crestron-aads', 'crestron-mc2e', 'crestron-st-com'].forEach((id) => set(id, { id: 'sx', side: 'fronte' }));
+  data.items.filter((i) => /^crestron-din-/.test(i.id)).forEach((i) => set(i.id, { id: 'dx', side: 'fronte' }));
+  data.seeds.push('rack-v1');
+  return true;
+}
+// Una volta sola: luci con script che mancavano sulla mappa (posizioni stimate, da ritoccare)
+const SEED_POS2 = {
+  'luce-salone-netparete': [66, 64], 'luce-salone-t5': [63, 84], 'luce-salone-corridoio': [40, 44], 'luce-salone-campana-fluo': [40, 71],
+  'luce-bagnopadr-soffitto': [26, 12], 'luce-bagnopadr-vasca': [21, 6], 'luce-cucina-led': [29, 60], 'luce-camera-led': [66, 13],
+  'luce-camera-coni': [68, 19], 'luce-cucina-terrazzo': [11, 67]
+};
+function migrateLightPos2() {
+  data.seeds = data.seeds || [];
+  if (data.seeds.includes('pos-luci-v2')) return false;
+  Object.entries(SEED_POS2).forEach(([id, [x, y]]) => { const it = data.items.find((i) => i.id === id); if (it && !it.pos) { it.pos = { x, y }; it.updated = new Date().toISOString(); } });
+  data.seeds.push('pos-luci-v2');
+  return true;
+}
+
+// colonne affiancate per i dispositivi sulla stessa mensola
+function rackLayout(list) {
+  const placed = list.filter((i) => i.rack.u).sort((a, b) => a.rack.u - b.rack.u || (a.title || '').localeCompare(b.title || ''));
+  const cols = [];   // per ogni dispositivo: indice colonna
+  const out = placed.map((it) => ({ it, top: it.rack.u, bot: it.rack.u + (it.rack.h || 1) - 1 }));
+  out.forEach((o) => {
+    const overl = out.filter((x) => x !== o && x.col !== undefined && x.top <= o.bot && o.top <= x.bot).map((x) => x.col);
+    let c = 0; while (overl.includes(c)) c++;
+    o.col = c;
+  });
+  out.forEach((o) => { o.ncol = Math.max(...out.filter((x) => x.top <= o.bot && o.top <= x.bot).map((x) => x.col)) + 1; });
+  return out;
+}
+function renderRack() {
+  const racks = racksAll();
+  ui.rackId = racks.some((r) => r.id === ui.rackId) ? ui.rackId : racks[0].id;
+  ui.rackSide = ui.rackSide || 'fronte';
+  const R = rackOf(ui.rackId);
+  $('#pageTitle').textContent = '🗄️ Rack';
+  const inRack = data.items.filter((i) => i.rack && i.rack.id === R.id);
+  const sideList = inRack.filter((i) => (i.rack.side || 'fronte') === ui.rackSide);
+  const lay = rackLayout(sideList);
+  const unplaced = inRack.filter((i) => !i.rack.u);
+  const usedU = new Set(); lay.forEach((o) => { for (let u = o.top; u <= o.bot; u++) usedU.add(u); });
+  const editing = !!ui.rackEdit;
+  const candidates = data.items.filter((i) => !(i.rack && i.rack.id) && !OUT_CATS.includes(i.cat) && !['contatti', 'fornitori', 'manuali', 'istruzioni', 'interventi', 'note', 'illuminazione'].includes(i.cat));
+  $('#app').innerHTML = `
+    <div class="chips">${racks.map((r) => `<button class="chip ${r.id === R.id ? 'active' : ''}" data-rk="${esc(r.id)}">${esc(r.name)}</button>`).join('')}</div>
+    <div class="mapbar">
+      <div class="chips"><button class="chip ${ui.rackSide === 'fronte' ? 'active' : ''}" data-rs="fronte">Fronte</button><button class="chip ${ui.rackSide === 'retro' ? 'active' : ''}" data-rs="retro">Retro</button></div>
+      <span class="hint">${R.units}U · ${usedU.size} occupate · ${R.units - usedU.size} libere</span>
+      <button class="btn small ${editing ? 'primary' : ''}" id="bRackEdit">${editing ? '✔ Fine' : '✋ Modifica'}</button>
+    </div>
+    <div class="rack" style="--units:${R.units}">
+      ${Array.from({ length: R.units }, (_, k) => k + 1).map((u) => `<div class="ru ${usedU.has(u) ? '' : 'free'}" style="grid-row:${u}"><span class="un">${u}</span>${usedU.has(u) ? '' : `<span class="ufree">${editing ? '＋' : ''}</span>`}</div>`).join('')}
+      ${lay.map((o) => `<div class="rdev ${dotClass(o.it).replace(/k-\w+/, '')} ${o.bot === o.top ? 'u1' : ''}" data-rid="${esc(o.it.id)}" style="grid-row:${o.top} / span ${o.bot - o.top + 1};--c:${o.col};--n:${o.ncol}" title="${esc(o.it.title)} · ${o.top === o.bot ? 'U' + o.top : 'U' + o.top + '–U' + o.bot}">
+        <span class="rthumb" data-rth="${esc(o.it.id)}">${catOf(o.it.cat).icon}</span>
+        <span class="rtxt"><b>${esc(o.it.title)}</b><small>${esc([o.it.brand, o.it.model].filter(Boolean).join(' '))}</small></span>
+        ${o.it.status && o.it.status !== 'ok' ? `<span class="badge ${statusOf(o.it.status).cls}">${esc(statusOf(o.it.status).label)}</span>` : ''}
+        ${editing ? `<span class="rctl"><button type="button" class="btn tiny" data-rup="${esc(o.it.id)}" aria-label="Su">▲</button><button type="button" class="btn tiny" data-rdn="${esc(o.it.id)}" aria-label="Giù">▼</button><button type="button" class="btn tiny" data-rhp="${esc(o.it.id)}" aria-label="Più alto">＋U</button><button type="button" class="btn tiny" data-rhm="${esc(o.it.id)}" aria-label="Meno alto">−U</button><button type="button" class="btn tiny danger" data-rrm="${esc(o.it.id)}" aria-label="Togli">✕</button></span>` : ''}
+      </div>`).join('')}
+    </div>
+    ${unplaced.length ? `<div class="panel"><h2>Da posizionare in questo rack</h2><div class="tiles items">${unplaced.map((i) => tileHtml(i, rackLabel(i))).join('')}</div>
+      <p class="hint">Apri la scheda → ✏️ Modifica → «🗄️ Posizione nel rack», oppure usa ✋ Modifica qui sopra.</p></div>` : ''}
+    ${editing ? `<div class="panel"><h2>Aggiungi al rack</h2>
+      <div class="qform"><select id="rkAdd" class="grow"><option value="">Scegli una scheda…</option>${[...unplaced, ...candidates].map((i) => `<option value="${esc(i.id)}">${catOf(i.cat).iconText} ${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}</option>`).join('')}</select>
+      <input id="rkU" placeholder="U (dall'alto)" inputmode="numeric" style="max-width:110px"><input id="rkH" placeholder="Altezza U" inputmode="numeric" value="1" style="max-width:100px">
+      <button type="button" class="btn small primary" id="rkAddBtn">Aggiungi</button></div>
+      <p class="hint">Lato: ${ui.rackSide}. Puoi anche toccare una U libera (＋) per sceglierla.</p></div>
+      <div class="actions"><button type="button" class="btn small" id="rkEditRack">⚙️ Nome e numero di U</button><button type="button" class="btn small" id="rkNew">＋ Nuovo rack</button></div>` : ''}`;
+  // miniature: prima foto della scheda
+  lay.forEach((o) => { const ph = (o.it.photos || [])[0]; if (ph) photoSrc(ph).then((s) => { const el = $(`[data-rth="${o.it.id}"]`); if (el && s) el.innerHTML = `<img src="${s}" alt="">`; }).catch(() => {}); });
+  const save = () => { persist(); renderRack(); };
+  const get = (id) => data.items.find((i) => i.id === id);
+  $('#app').querySelectorAll('[data-rk]').forEach((b) => b.onclick = () => { ui.rackId = b.dataset.rk; renderRack(); });
+  $('#app').querySelectorAll('[data-rs]').forEach((b) => b.onclick = () => { ui.rackSide = b.dataset.rs; renderRack(); });
+  $('#bRackEdit').onclick = () => { ui.rackEdit = !editing; renderRack(); };
+  $('#app').querySelectorAll('[data-rid]').forEach((d) => d.onclick = (e) => { if (e.target.closest('button')) return; go(`/item/${d.dataset.rid}`); });
+  const touch = (it) => { it.updated = new Date().toISOString(); };
+  $('#app').querySelectorAll('[data-rup]').forEach((b) => b.onclick = () => { const it = get(b.dataset.rup); if (it.rack.u > 1) { it.rack.u--; touch(it); save(); } });
+  $('#app').querySelectorAll('[data-rdn]').forEach((b) => b.onclick = () => { const it = get(b.dataset.rdn); if (it.rack.u + (it.rack.h || 1) - 1 < R.units) { it.rack.u++; touch(it); save(); } });
+  $('#app').querySelectorAll('[data-rhp]').forEach((b) => b.onclick = () => { const it = get(b.dataset.rhp); if (it.rack.u + (it.rack.h || 1) - 1 < R.units) { it.rack.h = (it.rack.h || 1) + 1; touch(it); save(); } });
+  $('#app').querySelectorAll('[data-rhm]').forEach((b) => b.onclick = () => { const it = get(b.dataset.rhm); if ((it.rack.h || 1) > 1) { it.rack.h--; touch(it); save(); } });
+  $('#app').querySelectorAll('[data-rrm]').forEach((b) => b.onclick = () => { const it = get(b.dataset.rrm); if (confirm(`Togliere «${it.title}» dal rack?`)) { delete it.rack; touch(it); save(); } });
+  if (editing) {
+    $('#app').querySelectorAll('.ru.free').forEach((r) => r.onclick = () => { $('#rkU').value = r.style.gridRow.split(' ')[0]; $('#rkAdd').focus(); });
+    $('#rkAddBtn').onclick = () => {
+      const it = get($('#rkAdd').value), u = parseInt($('#rkU').value, 10), h = Math.max(1, parseInt($('#rkH').value, 10) || 1);
+      if (!it) return toast('Scegli una scheda');
+      if (!(u >= 1 && u + h - 1 <= R.units)) return toast(`U non valida: da 1 a ${R.units}`);
+      it.rack = { id: R.id, side: ui.rackSide, u, h }; touch(it); save(); toast(`${it.title} in ${rackLabel(it)}`);
+    };
+    $('#rkEditRack').onclick = () => {
+      const name = (prompt('Nome del rack:', R.name) || '').trim(); if (!name) return;
+      const units = parseInt(prompt('Numero di unità (U):', R.units), 10); if (!(units >= 1 && units <= 60)) return toast('Numero di U non valido');
+      data.racks = racksAll().map((r) => (r.id === R.id ? { ...r, name, units } : r)); save();
+    };
+    $('#rkNew').onclick = () => {
+      const name = (prompt('Nome del nuovo rack:') || '').trim(); if (!name) return;
+      const units = parseInt(prompt('Numero di unità (U):', '12'), 10) || 12;
+      const id = 'r' + Date.now().toString(36);
+      data.racks = [...racksAll(), { id, name, units }]; ui.rackId = id; save();
+    };
+  }
+}
+// Posizione nel rack dentro «Modifica»
+function editRackHtml(it) {
+  if (OUT_CATS.includes(it.cat)) return '';
+  const p = it.rack || {};
+  const open = p.id || ['rack', 'domotica'].includes(catBase(it.cat));
+  return `<details class="grp" data-rackbox ${open ? 'open' : ''}><summary>🗄️ Posizione nel rack</summary>
+    <div class="grid2">
+      <div class="field"><label>Rack</label><select id="erRack"><option value="">— Non è in un rack —</option>${racksAll().map((r) => `<option value="${esc(r.id)}" ${p.id === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></div>
+      <div class="field"><label>Lato</label><select id="erSide"><option value="fronte">Fronte</option><option value="retro" ${p.side === 'retro' ? 'selected' : ''}>Retro</option></select></div>
+      <div class="field"><label>Unità di partenza (U1 = in alto)</label><input id="erU" inputmode="numeric" value="${esc(p.u || '')}" placeholder="es. 5"></div>
+      <div class="field"><label>Altezza (in U)</label><input id="erH" inputmode="numeric" value="${esc(p.h || '')}" placeholder="es. 2"></div>
+    </div></details>`;
+}
+function readRackForm() {
+  const sel = $('#erRack'); if (!sel) return undefined;
+  if (!sel.value) return null;
+  const u = parseInt($('#erU').value, 10), h = parseInt($('#erH').value, 10);
+  return { id: sel.value, side: $('#erSide').value, ...(u > 0 ? { u, h: h > 0 ? h : 1 } : {}) };
+}
