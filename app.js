@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.13.2';
+const APP_VERSION = '1.14.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -33,10 +33,19 @@ const CATS = [
 const OUT_CATS = ['auto', 'ristoranti'];
 // Categorie personalizzabili: data.cats = [{ id, label, icon, like, custom, hidden }] sovrascrive o aggiunge
 const BASE_CATS = CATS.map((c) => ({ ...c }));
+// Icona: emoji, oppure link a un'immagine (https://…) o immagine caricata (data:…)
+const isImgIcon = (v) => /^(https?:\/\/|data:image\/)/i.test(String(v || '').trim());
+function iconRender(v) {
+  const t = String(v || '').trim();
+  if (isImgIcon(t)) return `<img class="cico" src="${esc(t)}" alt="" loading="lazy" onerror="this.outerHTML='🏷️'">`;
+  return esc(t || '🏷️');
+}
 function applyCats() {
   const over = Array.isArray(data.cats) ? data.cats : [];
   const list = BASE_CATS.map((c) => ({ ...c, ...(over.find((o) => o.id === c.id) || {}), custom: false }));
   over.filter((o) => o.custom && !BASE_CATS.some((c) => c.id === o.id)).forEach((o) => list.push({ ...o }));
+  // c.icon diventa HTML pronto (emoji o <img>), c.iconText resta testo per menu e titoli
+  list.forEach((c) => { c.iconRaw = c.icon; c.iconText = isImgIcon(c.icon) ? '🏷️' : (c.icon || '🏷️'); c.icon = iconRender(c.icon); });
   CATS.length = 0;
   list.forEach((c) => CATS.push(c));
 }
@@ -322,6 +331,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) vault.hiddenAt = Date.now();
   else if (vault.hiddenAt && Date.now() - vault.hiddenAt > AUTOLOCK_MIN * 60000 && !/^#\/(edit|new)/.test(location.hash)) location.reload();
 });
+// Segna una scheda come eliminata, così l'eliminazione arriva anche agli altri dispositivi
+function markDeleted(id) { data.deleted = data.deleted || {}; data.deleted[id] = new Date().toISOString(); }
 function normalize(d) {
   if (!Array.isArray(d.houses) || !d.houses.length) d.houses = ['Casa'];
   if (!Array.isArray(d.items)) d.items = [];
@@ -359,6 +370,7 @@ function applySeeds() {
 /* ---------- Persistenza locale ---------- */
 async function loadData() {
   cfg = safeGet(LS_CFG, { branch: 'main', path: 'data.json', autoSync: true });
+  if (cfg.autoSync === undefined) cfg.autoSync = true;
   if (cfg.ai && (cfg.ai.enabled || /3B/.test(cfg.ai.model || ''))) { cfg.ai = { model: 'Qwen2.5-0.5B-Instruct' }; safeSet(LS_CFG, cfg); }
   meta = safeGet(LS_META, { sha: null, dirty: false, lastSync: null });
   data = safeGet(LS_DATA, null);
@@ -384,6 +396,17 @@ function persist(markDirty = true) {
     persist._t = setTimeout(() => ghPush(true), 1500);
   }
 }
+
+/* ---------- Sincronizzazione automatica ----------
+   Ogni 45 s (app aperta e visibile) e quando l'app torna in primo piano:
+   se ci sono mie modifiche le salvo (unendo quelle degli altri), altrimenti scarico le novità. */
+function autoSyncTick() {
+  if (!ghConfigured() || !cfg.autoSync || document.hidden || !navigator.onLine) return;
+  if (meta.dirty) ghPush(true); else ghPull(true, true);
+}
+setInterval(autoSyncTick, 45000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) setTimeout(autoSyncTick, 400); });
+window.addEventListener('online', () => setTimeout(autoSyncTick, 400));
 
 /* ---------- GitHub ---------- */
 function ghConfigured() { return !!(cfg.owner && cfg.repo && cfg.path && cfg.token); }
@@ -427,22 +450,91 @@ async function ghFetchRemote() {
   }
   return { sha: j.sha, data: JSON.parse(text) };
 }
-async function ghPull(force = false) {
-  if (!ghConfigured()) return toast('Configura prima GitHub nelle impostazioni');
-  if (meta.dirty && !force && !confirm('Hai modifiche non salvate su GitHub. Scaricando le perdi. Continuare?')) return;
-  setBadge('⏳ scarico…');
+/* Unione di due versioni dei dati, senza perdere nulla:
+   - schede: per ogni id vince la versione modificata più di recente (campo "updated")
+   - eliminazioni: valgono se più recenti dell'ultima modifica della scheda
+   - stanze, categorie, parole imparate, seeds: unione; mappa: la più recente */
+// CSV (anche da Excel: separatore ; o ,) → schede. Intestazioni in italiano, l'ordine non conta.
+function csvToData(text) {
+  text = text.replace(/^﻿/, '');
+  const first = text.split(/\r?\n/)[0] || '';
+  const sep = (first.match(/;/g) || []).length >= (first.match(/,/g) || []).length ? ';' : ',';
+  const rows = []; let row = [], cell = '', q = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) { if (ch === '"' && text[i + 1] === '"') { cell += '"'; i++; } else if (ch === '"') q = false; else cell += ch; }
+    else if (ch === '"') q = true;
+    else if (ch === sep) { row.push(cell); cell = ''; }
+    else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+    else cell += ch;
+  }
+  if (cell || row.length) { row.push(cell); rows.push(row); }
+  const nz = (x) => String(x || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+  const head = (rows.shift() || []).map(nz);
+  const col = (...names) => head.findIndex((h) => names.includes(h));
+  const C = { title: col('titolo', 'nome', 'title'), cat: col('categoria', 'cat'), room: col('stanza', 'room', 'locale'), brand: col('marca', 'brand'),
+    model: col('modello', 'model'), code: col('codice', 'seriale', 'code'), status: col('stato', 'status'), supplier: col('fornitore', 'negozio'),
+    price: col('prezzo', 'price'), date: col('data', 'acquisto'), expiry: col('scadenza', 'garanzia'), notes: col('note', 'notes'), tags: col('tag', 'tags', 'etichette') };
+  if (C.title < 0) throw new Error('Nel CSV manca la colonna "titolo"');
+  const findCat = (v) => { const n = nz(v); if (!n) return 'note'; const c = CATS.find((x) => x.id === n || nz(x.label) === n || nz(x.label).startsWith(n)); return c ? c.id : 'note'; };
+  const findStatus = (v) => { const n = nz(v); const st = STATUSES.find((x) => x.id === n || nz(x.label) === n); return st ? st.id : 'ok'; };
+  const toIso = (v) => { const m = String(v || '').match(/^(\d{1,2})[/.-](\d{1,2})[/.-](\d{2,4})$/); if (m) return `${m[3].length === 2 ? '20' + m[3] : m[3]}-${m[2].padStart(2, '0')}-${m[1].padStart(2, '0')}`; return /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : ''; };
+  const g = (r, k) => (C[k] >= 0 ? String(r[C[k]] || '').trim() : '');
+  const now = new Date().toISOString();
+  const items = rows.filter((r) => g(r, 'title')).map((r) => ({
+    id: uid(), title: g(r, 'title'), cat: findCat(g(r, 'cat')), room: g(r, 'room'), house: data.houses[0], brand: g(r, 'brand'), model: g(r, 'model'),
+    code: g(r, 'code'), status: findStatus(g(r, 'status')), supplier: g(r, 'supplier'), price: g(r, 'price'), date: toIso(g(r, 'date')), expiry: toIso(g(r, 'expiry')),
+    notes: g(r, 'notes'), tags: g(r, 'tags') ? g(r, 'tags').split(/[,|]/).map((x) => x.trim()).filter(Boolean) : [], log: [], photos: [], updated: now
+  }));
+  return { items };
+}
+function mergeData(local, remote) {
+  const L = normalize(JSON.parse(JSON.stringify(local || {}))), R = normalize(JSON.parse(JSON.stringify(remote || {})));
+  const deleted = { ...(R.deleted || {}) };
+  Object.entries(L.deleted || {}).forEach(([id, ts]) => { if (!deleted[id] || ts > deleted[id]) deleted[id] = ts; });
+  const byId = new Map();
+  [...R.items, ...L.items].forEach((it) => {
+    const cur = byId.get(it.id);
+    if (!cur || (it.updated || '') > (cur.updated || '')) byId.set(it.id, it);
+  });
+  const items = [...byId.values()].filter((it) => !deleted[it.id] || (it.updated || '') > deleted[it.id]);
+  const union = (a, b) => [...new Set([...(a || []), ...(b || [])])];
+  const catsById = new Map();
+  [...(R.cats || []), ...(L.cats || [])].forEach((c) => catsById.set(c.id, { ...(catsById.get(c.id) || {}), ...c }));
+  const learn = {
+    words: { ...((R.learn || {}).words || {}), ...((L.learn || {}).words || {}) },
+    targets: { ...((R.learn || {}).targets || {}), ...((L.learn || {}).targets || {}) }
+  };
+  const map = !L.map ? R.map : !R.map ? L.map : ((L.map.updated || '') >= (R.map.updated || '') ? L.map : R.map);
+  const out = { ...R, ...L, items, deleted, houses: union(L.houses, R.houses), seeds: union(L.seeds, R.seeds), learn };
+  if (L.rooms || R.rooms) out.rooms = union(L.rooms, R.rooms);
+  if (catsById.size) out.cats = [...catsById.values()];
+  if (map) out.map = map; else delete out.map;
+  out.updated = new Date().toISOString();
+  return out;
+}
+const isEditing = () => /^#\/(edit|new)/.test(location.hash) || !!document.querySelector('#gallery, #catDialog, .modal');
+async function ghPull(force = false, quiet = false) {
+  if (!ghConfigured()) { if (!quiet) toast('Configura prima GitHub nelle impostazioni'); return; }
+  if (!quiet) setBadge('⏳ scarico…');
   try {
     const remote = await ghFetchRemote();
-    if (!remote) { toast(`File non trovato: controlla utente, repository (${cfg.repo}), branch (${cfg.branch}) e permessi del token`); updateSyncBadge(); return; }
-    data = normalize(remote.data);
-    meta = { sha: remote.sha, dirty: false, lastSync: new Date().toISOString() };
+    if (!remote) { if (!quiet) toast(`File non trovato: controlla utente, repository (${cfg.repo}), branch (${cfg.branch}) e permessi del token`); updateSyncBadge(); return; }
+    if (quiet && remote.sha === meta.sha) { updateSyncBadge(); return; }   // nessuna novità
+    const hadLocal = meta.dirty;
+    const before = JSON.stringify(data.items);
+    data = hadLocal ? mergeData(data, remote.data) : normalize(remote.data);
+    meta = { ...meta, sha: remote.sha, dirty: hadLocal, lastSync: new Date().toISOString() };
     safeSet(LS_DATA, data); safeSet(LS_META, meta);
     applyCats();
     if (applySeeds()) persist();
-    toast(`Scaricate ${data.items.length} schede da GitHub`);
+    if (hadLocal) ghPush(true);   // le mie modifiche, unite a quelle degli altri, tornano su GitHub
+    const changed = before !== JSON.stringify(data.items);
+    if (!quiet) toast(`Sincronizzate ${data.items.length} schede con GitHub`);
+    else if (changed) toast('🔄 Dati aggiornati da un altro dispositivo');
     updateBell();
-    route();
-  } catch (e) { toast(e.message); }
+    if (!quiet || (changed && !isEditing())) route();
+  } catch (e) { if (!quiet) toast(e.message); }
   updateSyncBadge();
 }
 async function ghPush(silent = false) {
@@ -450,7 +542,11 @@ async function ghPush(silent = false) {
   setBadge('⏳ salvo…');
   try {
     let sha = meta.sha;
-    if (!sha) { const remote = await ghFetchRemote(); sha = remote ? remote.sha : null; }
+    if (!sha) {
+      // primo salvataggio da questo dispositivo: unisco con quello che c'è già su GitHub
+      const remote = await ghFetchRemote();
+      if (remote) { data = mergeData(data, remote.data); sha = remote.sha; safeSet(LS_DATA, data); applyCats(); }
+    }
     const body = {
       message: `Aggiornamento registro casa ${new Date().toLocaleString('it-IT')}`,
       content: b64EncodeUtf8(JSON.stringify(data, null, 2) + '\n'),
@@ -458,9 +554,20 @@ async function ghPush(silent = false) {
     };
     if (sha) body.sha = sha;
     const r = await fetch(ghUrl(), { method: 'PUT', headers: { ...ghHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    if (r.status === 409 || r.status === 422) {
-      throw new Error('Il file su GitHub è cambiato da un altro dispositivo. Esporta un backup, poi scarica da GitHub.');
+    if ((r.status === 409 || r.status === 422) && !ghPush._retry) {
+      // qualcun altro ha salvato nel frattempo: unisco le due versioni e riprovo
+      const remote = await ghFetchRemote();
+      if (remote) {
+        data = mergeData(data, remote.data);
+        meta.sha = remote.sha; safeSet(LS_DATA, data); safeSet(LS_META, meta);
+        applyCats();
+        ghPush._retry = true;
+        try { await ghPush(silent); } finally { ghPush._retry = false; }
+        if (!isEditing()) route();
+        return;
+      }
     }
+    if (r.status === 409 || r.status === 422) throw new Error('Conflitto con GitHub: riprova tra poco.');
     if (!r.ok) throw await ghError(r);
     const j = await r.json();
     meta = { sha: j.content.sha, dirty: false, lastSync: new Date().toISOString() };
@@ -861,7 +968,7 @@ function renderHome() {
 
 function renderList() {
   const curCat = ui.cat === 'aperti' ? { icon: '📌', label: 'Da fare' } : ui.cat !== 'tutto' ? catOf(ui.cat) : null;
-  $('#pageTitle').textContent = curCat ? `${curCat.icon} ${curCat.label}` : (ui.room !== 'tutte' ? `📍 ${ui.room}` : 'Tutte le schede');
+  $('#pageTitle').innerHTML = curCat ? `${curCat.icon} ${esc(curCat.label)}` : esc(ui.room !== 'tutte' ? `📍 ${ui.room}` : 'Tutte le schede');
   const items = data.items.filter(matches).sort((a, b) => (!sortKey(a) - !sortKey(b)) || sortKey(a).localeCompare(sortKey(b)) || (a.title || '').localeCompare(b.title || ''));
   const houseScope = data.items.filter((it) => ui.house === 'tutte' || it.house === ui.house);
   const scope = houseScope.filter(inScope);
@@ -927,7 +1034,7 @@ function renderItem(id) {
   if (!it) return go('/');
   const c = catOf(it.cat);
   const st = statusOf(it.status);
-  $('#pageTitle').textContent = `${c.icon} ${c.label}`;
+  $('#pageTitle').innerHTML = `${c.icon} ${esc(c.label)}`;
   const rows = [
     ['Stanza', it.room], ['Casa', data.houses.length > 1 ? it.house : ''], ['Marca', it.brand], ['Modello', it.model], ['Codice / S.N.', it.code],
     ['Stato', st ? `<span class="badge ${st.cls}">${esc(st.label)}</span>` : '', true],
@@ -1118,7 +1225,8 @@ function renderItem(id) {
   $('#bDel').onclick = () => {
     if (!confirm(`Eliminare "${it.title}"?`)) return;
     data.items = data.items.filter((i) => i.id !== it.id);
-    data.items.forEach((i) => { if (i.rel) i.rel = i.rel.filter((x) => x !== it.id); });
+    markDeleted(it.id);
+    data.items.forEach((i) => { if (i.rel && i.rel.includes(it.id)) { i.rel = i.rel.filter((x) => x !== it.id); i.updated = new Date().toISOString(); } });
     persist(); toast('Scheda eliminata'); go('/');
   };
   $('#quickLog').onsubmit = (e) => {
@@ -1204,7 +1312,7 @@ function renderEdit(id, presetCat) {
     ui.newRel = null;
   }
   $('#pageTitle').textContent = isNew ? 'Nuova scheda' : 'Modifica';
-  const opt = (list, sel) => list.map((o) => `<option value="${esc(o.id ?? o)}" ${(o.id ?? o) === sel ? 'selected' : ''}>${esc(o.icon ? o.icon + ' ' + o.label : o.label ?? o)}</option>`).join('');
+  const opt = (list, sel) => list.map((o) => `<option value="${esc(o.id ?? o)}" ${(o.id ?? o) === sel ? 'selected' : ''}>${esc(o.icon ? (o.iconText || o.icon) + ' ' + o.label : o.label ?? o)}</option>`).join('');
   const rooms = [...new Set(data.items.map((i) => i.room).filter(Boolean))].sort();
   const others = data.items.filter((i) => i.id !== it.id).sort((a, b) => `${a.room}${a.title}`.localeCompare(`${b.room}${b.title}`));
   const fieldInput = (g, [k, label, ph, type], val) => {
@@ -1287,7 +1395,7 @@ function renderEdit(id, presetCat) {
       sel.value = prevCat;
       openCatDialog({ like: catBase(prevCat) }).then((cat) => {
         if (!cat) return;
-        const o = document.createElement('option'); o.value = cat.id; o.textContent = `${cat.icon} ${cat.label}`;
+        const o = document.createElement('option'); o.value = cat.id; o.textContent = `${catOf(cat.id).iconText} ${cat.label}`;
         sel.insertBefore(o, sel.querySelector('option[value="__newcat"]'));
         sel.value = cat.id; prevCat = cat.id;
         sel.dispatchEvent(new Event('change'));
@@ -1453,7 +1561,8 @@ function renderSettings() {
     <h2>Backup</h2>
     <div class="actions">
       <button class="btn small" id="bExport">💾 Esporta JSON</button>
-      <label class="btn small" style="display:inline-block">📂 Importa JSON<input type="file" id="fImport" accept="application/json,.json" hidden></label>
+      <label class="btn small" style="display:inline-block">📂 Importa dati (JSON o CSV)<input type="file" id="fImport" accept="application/json,.json,.csv,text/csv" hidden></label>
+      <button class="btn small" type="button" id="bCsvTpl">📄 Modello CSV</button>
     </div>
     <p class="hint">Versione app ${APP_VERSION} · ${data.items.length} schede. Le foto su GitHub non sono incluse nel JSON (restano nel repository).</p>
   </div>
@@ -1512,14 +1621,28 @@ function renderSettings() {
   };
   $('#fImport').onchange = async (e) => {
     const file = e.target.files[0];
+    e.target.value = '';
     if (!file) return;
     try {
-      const j = JSON.parse(await file.text());
-      if (!Array.isArray(j.items)) throw new Error('Formato non valido');
-      if (!confirm(`Importare ${j.items.length} schede? I dati attuali verranno sostituiti.`)) return;
-      data = normalize(j);
-      persist(); toast('Importazione completata'); go('/');
+      const text = await file.text();
+      const incoming = /\.csv$/i.test(file.name) || !/^\s*[{[]/.test(text) ? csvToData(text) : JSON.parse(text);
+      const items = Array.isArray(incoming) ? incoming : incoming.items;
+      if (!Array.isArray(items) || !items.length) throw new Error('Nessuna scheda trovata nel file');
+      const ids = new Set(data.items.map((i) => i.id));
+      const nuove = items.filter((i) => !ids.has(i.id)).length;
+      if (!confirm(`Nel file ci sono ${items.length} schede: ${nuove} nuove, ${items.length - nuove} già presenti.\n\nLe aggiungo unendole a quelle attuali: per le schede già presenti tengo la versione modificata più di recente. Non cancello niente.`)) return;
+      const before = data.items.length;
+      data = mergeData(data, Array.isArray(incoming) ? { items } : incoming);
+      applyCats(); persist();
+      toast(`Importazione completata: ${data.items.length - before} schede aggiunte`); go('/');
     } catch (err) { toast('Errore: ' + err.message); }
+  };
+  $('#bCsvTpl').onclick = () => {
+    const csv = '﻿titolo;categoria;stanza;marca;modello;codice;stato;fornitore;prezzo;data;scadenza;note;tag\n'
+      + 'Zanzariera finestra cucina;Zanzariere;Cucina;;;;ok;;;;;Misura 120x150;estate\n';
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' })); a.download = 'modello-import-casa.csv'; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   };
   $('#bBack').onclick = () => go('/');
   $('#fpw').onsubmit = async (e) => {
@@ -1565,7 +1688,7 @@ async function init() {
   applyCats();
   if (!ghConfigured() || meta.dirty) { if (applySeeds()) persist(); }
   route();
-  if (ghConfigured() && !meta.dirty) ghPull(true);
+  if (ghConfigured()) { if (meta.dirty) ghPush(true); else ghPull(true, true); }
   maybeAutoloadAI();
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     const hadController = !!navigator.serviceWorker.controller;

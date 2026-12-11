@@ -835,6 +835,7 @@ function applyAction(a) {
   if (!it) { toast('Scheda non trovata'); return null; }
   if (a.tipo === 'elimina') {
     data.items = data.items.filter((i) => i.id !== it.id);
+    markDeleted(it.id);
     data.items.forEach((i) => { if (i.rel) i.rel = i.rel.filter((x) => x !== it.id); });
     persist(); return { ...it, deleted: true };
   }

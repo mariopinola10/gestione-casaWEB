@@ -271,7 +271,7 @@ function renderMap() {
     ${editing ? `<div class="mapedit">
       ${placing ? `<b>📍 Tocca la mappa dove si trova «${esc(placing.title)}»${placing.room ? ' · ' + esc(placing.room) : ''}</b> <button class="btn tiny" id="bCancelPlace">Annulla</button>`
         : `<span class="hint">Trascina i punti per spostarli. Per aggiungerne uno:</span>
-           <select id="selPlace"><option value="">Scegli una scheda senza posizione (${unplaced.length})…</option>${unplaced.map((i) => `<option value="${esc(i.id)}">${catOf(i.cat).icon} ${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}</option>`).join('')}</select>`}
+           <select id="selPlace"><option value="">Scegli una scheda senza posizione (${unplaced.length})…</option>${unplaced.map((i) => `<option value="${esc(i.id)}">${catOf(i.cat).iconText} ${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}</option>`).join('')}</select>`}
     </div>` : ''}
     <div class="mapwrap ${editing ? 'editing' : ''} ${placing ? 'placing' : ''}" id="mapWrap">
       <img id="mapImg" alt="Piantina della casa">
@@ -411,6 +411,21 @@ function wireEditMap(it) {
 
 /* ---------- Categorie personalizzabili (Impostazioni) ---------- */
 const ICON_CHOICES = ['💡', '🏮', '🕯️', '🧊', '🔌', '⚡', '🔋', '🎛️', '📡', '📺', '🔊', '🚨', '🧯', '🔥', '❄️', '🌡️', '💧', '🚿', '🛁', '🚽', '🪟', '🚪', '🦟', '🕸️', '🪴', '🌿', '🧹', '🧺', '🛏️', '🛋️', '🪑', '🍳', '☕', '🧰', '🔧', '🔩', '🪛', '🧱', '🎨', '📦', '🔑', '🔒', '📷', '🖨️', '💻', '📱', '🐾', '🚲', '🏊', '⛱️', '📘', '📋', '📝', '🏷️', '⭐'];
+// immagine scelta dal telefono/PC → icona quadrata 96 px (pochi KB, viaggia con i dati)
+function fileToIcon(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const S = 96, c = document.createElement('canvas'); c.width = c.height = S;
+      const k = Math.min(S / img.width, S / img.height), w = img.width * k, h = img.height * k;
+      c.getContext('2d').drawImage(img, (S - w) / 2, (S - h) / 2, w, h);
+      URL.revokeObjectURL(img.src); resolve(c.toDataURL('image/png'));
+    };
+    img.onerror = () => reject(new Error('Immagine non valida'));
+    img.src = URL.createObjectURL(file);
+  });
+}
+const ICON_HELP = 'Emoji, link a un\'immagine (https://…png/svg) oppure carica una foto/icona';
 function catsSave(mut) {
   const over = Array.isArray(data.cats) ? data.cats.map((c) => ({ ...c })) : [];
   mut(over);
@@ -437,7 +452,9 @@ function catsPanelHtml() {
     <button type="button" class="btn primary small" id="bNewCat">➕ Nuova categoria</button>
     <div class="iconpick" id="iconPick" hidden>
       <div class="ipgrid">${ICON_CHOICES.map((e) => `<button type="button" data-pick="${e}">${e}</button>`).join('')}</div>
-      <div class="qform"><input id="ipCustom" placeholder="…o incolla un'altra emoji" maxlength="8" class="grow"><button type="button" class="btn small" id="ipOk">Usa</button><button type="button" class="btn small" id="ipClose">Chiudi</button></div>
+      <div class="qform"><input id="ipCustom" placeholder="…o incolla un'emoji o il link di un'immagine" class="grow"><button type="button" class="btn small" id="ipOk">Usa</button>
+        <label class="btn small">📁 Carica immagine<input type="file" id="ipFile" accept="image/*" hidden></label><button type="button" class="btn small" id="ipClose">Chiudi</button></div>
+      <p class="hint">${ICON_HELP}.</p>
     </div>
   </div>`;
 }
@@ -459,6 +476,7 @@ function wireCatsPanel(rerender) {
   });
   pick.querySelectorAll('[data-pick]').forEach((b) => b.onclick = () => choose(b.dataset.pick));
   $('#ipOk').onclick = () => choose($('#ipCustom').value.trim());
+  $('#ipFile').onchange = async (e) => { const f = e.target.files[0]; if (!f) return; try { choose(await fileToIcon(f)); } catch (err) { toast(err.message); } };
   $('#ipClose').onclick = () => { pick.hidden = true; };
   P.querySelectorAll('[data-clabel]').forEach((inp) => inp.onchange = () => {
     const v = inp.value.trim(); if (!v) return;
@@ -494,12 +512,14 @@ function openCatDialog(opts = {}) {
       <input id="cdName" placeholder="es. Zanzariere, Tende da sole, Piante…" required>
       <label class="lbl">Icona <span class="hint">(la vedi in home, nelle schede e sulla mappa)</span></label>
       <div class="cdpreview">
-        <span class="caticon big" id="cdIcon">${icon}</span>
-        <span class="cdmap"><span class="mdot k-altro"><span id="cdDot">${icon}</span></span></span>
+        <span class="caticon big" id="cdIcon">${iconRender(icon)}</span>
+        <span class="cdmap"><span class="mdot k-altro"><span id="cdDot">${iconRender(icon)}</span></span></span>
         <span class="hint">anteprima sulla mappa</span>
       </div>
       <div class="ipgrid">${ICON_CHOICES.map((e) => `<button type="button" data-pick="${e}">${e}</button>`).join('')}</div>
-      <input id="cdCustom" placeholder="…oppure incolla qui un'altra emoji" maxlength="8">
+      <div class="qform"><input id="cdCustom" placeholder="…oppure incolla un'emoji o il link di un'immagine" class="grow">
+        <label class="btn small">📁 Carica immagine<input type="file" id="cdFile" accept="image/*" hidden></label></div>
+      <p class="hint">${ICON_HELP}. Il link deve puntare direttamente all'immagine (finisce di solito con .png, .jpg o .svg).</p>
       <label class="lbl">Campi come</label>
       <select id="cdLike">${BASE_CATS.filter((c) => !OUT_CATS.includes(c.id)).map((c) => `<option value="${c.id}" ${c.id === likeSel ? 'selected' : ''}>${c.icon} ${esc(c.label)}</option>`).join('')}</select>
       <p class="hint">La nuova categoria avrà le stesse sezioni (manutenzione, automazione, dati elettrici…) di quella scelta.</p>
@@ -509,12 +529,13 @@ function openCatDialog(opts = {}) {
     document.body.classList.add('noscroll');
     const setIcon = (e) => {
       if (!e) return;
-      icon = e; $('#cdIcon', dlg).textContent = e; $('#cdDot', dlg).textContent = e;
+      icon = e; $('#cdIcon', dlg).innerHTML = iconRender(e); $('#cdDot', dlg).innerHTML = iconRender(e);
       dlg.querySelectorAll('[data-pick]').forEach((b) => b.classList.toggle('sel', b.dataset.pick === e));
     };
     const close = (val) => { dlg.remove(); document.body.classList.remove('noscroll'); resolve(val); };
     dlg.querySelectorAll('[data-pick]').forEach((b) => b.onclick = () => setIcon(b.dataset.pick));
     $('#cdCustom', dlg).oninput = (e) => setIcon(e.target.value.trim());
+    $('#cdFile', dlg).onchange = async (e) => { const f = e.target.files[0]; if (!f) return; try { setIcon(await fileToIcon(f)); $('#cdCustom', dlg).value = ''; } catch (err) { toast(err.message); } };
     $('#cdCancel', dlg).onclick = () => close(null);
     dlg.onclick = (e) => { if (e.target === dlg) close(null); };
     $('form', dlg).onsubmit = (e) => {
