@@ -700,7 +700,7 @@ function renderRack() {
         ${editing ? `<span class="rctl"><button type="button" class="btn tiny" data-rup="${esc(o.it.id)}" aria-label="Su">▲</button><button type="button" class="btn tiny" data-rdn="${esc(o.it.id)}" aria-label="Giù">▼</button><button type="button" class="btn tiny" data-rhp="${esc(o.it.id)}" aria-label="Più alto">＋U</button><button type="button" class="btn tiny" data-rhm="${esc(o.it.id)}" aria-label="Meno alto">−U</button><button type="button" class="btn tiny danger" data-rrm="${esc(o.it.id)}" aria-label="Togli">✕</button></span>` : ''}
       </div>`).join('')}
     </div>
-    ${unplaced.length ? `<div class="panel"><h2>Da posizionare in questo rack</h2><div class="tiles items">${unplaced.map((i) => tileHtml(i, rackLabel(i))).join('')}</div>
+    ${unplaced.length ? `<div class="panel"><h2>Da posizionare in questo rack</h2><div class="tiles items">${unplaced.map((i) => tileHtml(i, i.rack.side === 'retro' ? 'Retro' : '')).join('')}</div>
       <p class="hint">Apri la scheda → ✏️ Modifica → «🗄️ Posizione nel rack», oppure usa ✋ Modifica qui sopra.</p></div>` : ''}
     ${editing ? `<div class="panel"><h2>Aggiungi al rack</h2>
       <div class="qform"><select id="rkAdd" class="grow"><option value="">Scegli una scheda…</option>${[...unplaced, ...candidates].map((i) => `<option value="${esc(i.id)}">${catOf(i.cat).iconText} ${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}</option>`).join('')}</select>
