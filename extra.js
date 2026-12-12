@@ -623,14 +623,21 @@ function openTplDialog(catId) {
 /* ---------- Rack: vista per unità (U1 in alto) con i dispositivi e le loro foto ---------- */
 const DEFAULT_RACKS = [
   { id: 'sx', name: 'Rack sinistra – AV e rete', units: 43 },
-  { id: 'dx', name: 'Rack destra – quadro DIN-AP2', units: 12 }
+  { id: 'dx', name: 'Rack destra – quadro DIN-AP2', units: 8, type: 'din' }
 ];
+const isDin = (r) => !!(r && r.type === 'din');
+// nome breve nel quadro: «1DIM4 · 03»
+function dinShort(it) {
+  const m = (it.title || '').match(/Cresnet ID\s*([0-9A-F]{2})/i);
+  return m ? `${(it.model || '').replace(/^DIN-/i, '') || 'Modulo'} · ${m[1].toUpperCase()}` : (it.title || '').replace(/\s*\(.*\)\s*$/, '');
+}
 function racksAll() { return Array.isArray(data.racks) && data.racks.length ? data.racks : DEFAULT_RACKS; }
 function rackOf(id) { return racksAll().find((r) => r.id === id) || racksAll()[0]; }
 function rackLabel(it) {
   const p = it.rack; if (!p || !p.id) return '';
   const r = rackOf(p.id);
-  const u = p.u ? (p.h > 1 ? `U${p.u}–U${p.u + p.h - 1}` : `U${p.u}`) : 'U da definire';
+  const u = isDin(r) ? (p.u ? `fila ${p.u}${p.col ? ' · pos. ' + p.col : ''}` : 'fila da definire')
+    : p.u ? (p.h > 1 ? `U${p.u}–U${p.u + p.h - 1}` : `U${p.u}`) : 'U da definire';
   return `${r.name} · ${u}${p.side === 'retro' ? ' · retro' : ''}`;
 }
 // Una volta sola: dispositivi Crestron e Home Assistant già presenti vanno nei rack
@@ -644,6 +651,134 @@ function migrateRacks() {
   data.seeds.push('rack-v1');
   return true;
 }
+// Una volta sola: il rack destro è un quadro DIN a file, con più moduli affiancati (posizioni dalla foto del quadro)
+const DIN_POS = {
+  'quadro-dx-magnetotermici': [1, 1],
+  'crestron-din-1dim4-03': [2, 1], 'crestron-din-1dim4-04': [2, 2],
+  'crestron-din-1dim4-05': [3, 1], 'crestron-din-1dim4-06': [3, 2],
+  'crestron-din-ap2': [4, 1],
+  'crestron-din-1dim4-07': [5, 1], 'crestron-din-1dim4-08': [5, 2],
+  'crestron-din-4dimflv4-09': [6, 1], 'crestron-din-4dimflv4-0a': [6, 2], 'din-modulo-f6-3': [6, 3],
+  'crestron-din-4dimflv4-0b': [7, 1], 'crestron-din-8sw8-0c': [7, 2], 'din-modulo-f7-3': [7, 3],
+  'crestron-din-8sw8-0d': [8, 1], 'crestron-din-8sw8-0e': [8, 2], 'din-modulo-f8-3': [8, 3]
+};
+function migrateDinPanel() {
+  data.seeds = data.seeds || [];
+  if (data.seeds.includes('rack-din-v1')) return false;
+  const now = new Date().toISOString();
+  const racks = racksAll().map((r) => (r.id === 'dx' && !r.type ? { ...r, type: 'din', units: r.units === 12 ? 8 : Math.max(r.units, 8) } : r));
+  data.racks = racks;
+  const newItem = (id, title, notes, extra = {}) => {
+    if (data.items.some((i) => i.id === id) || (data.deleted && data.deleted[id])) return;
+    data.items.push({ id, cat: 'domotica', title, room: 'Quadro elettrico', house: data.houses[0], brand: '', model: '', status: 'da-fare', tags: ['quadro'], notes, specs: [], log: [], photos: [], rel: [], updated: now, ...extra });
+  };
+  newItem('quadro-dx-magnetotermici', 'Magnetotermici del quadro DIN', 'Fila di interruttori in alto nel quadro. Usa «🎚️ Canali / uscite» per scrivere cosa protegge ciascuno.', { cat: 'impianti', status: 'ok', ch: [] });
+  [6, 7, 8].forEach((f) => newItem(`din-modulo-f${f}-3`, `Modulo DIN fila ${f} (terzo, da identificare)`,
+    'Modulo senza display dell\'ID, terzo della fila nella foto del quadro (LED a barre). Leggi il modello sull\'etichetta e correggi la scheda (potrebbe essere un alimentatore o un modulo relè).', { brand: 'Crestron' }));
+  Object.entries(DIN_POS).forEach(([id, [u, col]]) => {
+    const it = data.items.find((i) => i.id === id);
+    if (!it) return;
+    if (it.rack && it.rack.id && (it.rack.id !== 'dx' || it.rack.u)) return;  // già sistemato a mano
+    it.rack = { id: 'dx', side: 'fronte', u, h: 1, col }; it.updated = now;
+  });
+  data.seeds.push('rack-din-v1');
+  return true;
+}
+
+/* ---------- Canali / uscite dei moduli (dimmer, relè, magnetotermici) ---------- */
+const CH_MODELS = { 'DIN-1DIM4': 4, 'DIN-4DIMFLV4': 4, 'DIN-8SW8': 8, 'DIN-2MC2': 2, 'DIN-1DIMU4': 4 };
+function chCount(it) {
+  const have = (it.ch || []).length;
+  const m = CH_MODELS[(it.model || '').toUpperCase().trim()];
+  let n = m || 0;
+  if (!n) { const s = (it.specs || []).find((x) => /^canali/i.test(x.k || '')); const k = s && parseInt(s.v, 10); if (k > 0 && k <= 48) n = k; }
+  return Math.max(have, n);
+}
+function chList(it) {
+  const n = chCount(it), arr = it.ch || [];
+  return Array.from({ length: n }, (_, k) => ({ n: k + 1, ...(arr.find((c) => c.n === k + 1) || {}) }));
+}
+function chTarget(c) { return c && c.to ? data.items.find((i) => i.id === c.to) : null; }
+function chName(c) { const t = chTarget(c); return c.label || (t ? t.title : ''); }
+// moduli che comandano una scheda (per «Comandata da»)
+function chDrivers(it) {
+  const out = [];
+  data.items.forEach((m) => (m.ch || []).forEach((c) => { if (c.to === it.id) out.push({ m, c }); }));
+  return out;
+}
+const isDimmerModel = (it) => /DIM/i.test(it.model || '');
+function chTypeLabel(it) { return /SW/i.test(it.model || '') ? 'Relè' : isDimmerModel(it) ? 'Canale' : 'Uscita'; }
+function openChDialog(it, n) {
+  return new Promise((resolve) => {
+    const arr = (it.ch || []).slice();
+    const cur = arr.find((c) => c.n === n) || { n };
+    const cand = data.items.filter((i) => i.id !== it.id && !OUT_CATS.includes(i.cat) && !['fornitori', 'contatti', 'manuali', 'istruzioni', 'interventi', 'note'].includes(i.cat))
+      .sort((a, b) => (catBase(a.cat) === 'illuminazione' ? 0 : 1) - (catBase(b.cat) === 'illuminazione' ? 0 : 1) || (a.title || '').localeCompare(b.title || ''));
+    const dlg = document.createElement('div');
+    dlg.className = 'modal';
+    dlg.innerHTML = `<form class="modalbox" autocomplete="off">
+      <h2>🎚️ ${esc(chTypeLabel(it))} ${n}</h2>
+      <p class="hint">${esc(it.title)}</p>
+      <label class="lbl">Etichetta</label>
+      <input id="chLabel" value="${esc(cur.label || '')}" placeholder="es. Faretti cucina, Persiana camera…">
+      <label class="lbl">Cosa comanda <span class="hint">(scheda collegata)</span></label>
+      <select id="chTo"><option value="">— Nessuna scheda —</option>${cand.map((i) => `<option value="${esc(i.id)}" ${cur.to === i.id ? 'selected' : ''}>${catOf(i.cat).iconText} ${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}</option>`).join('')}</select>
+      <label class="lbl">Nota</label>
+      <input id="chNote" value="${esc(cur.note || '')}" placeholder="es. 2 faretti LED 7 W, filo grigio">
+      <p class="hint">Se scegli una luce, nella sua scheda vengono scritti modulo e canale del dimmer.</p>
+      <div class="actions">${cur.label || cur.to || cur.note ? '<button type="button" class="btn danger" id="chClear">Svuota</button>' : ''}<button type="button" class="btn" id="chCancel">Annulla</button><button type="submit" class="btn primary">Salva</button></div>
+    </form>`;
+    document.body.appendChild(dlg); document.body.classList.add('noscroll');
+    const close = (v) => { dlg.remove(); document.body.classList.remove('noscroll'); resolve(v); };
+    const now = () => new Date().toISOString();
+    const commit = (entry) => {
+      const rest = arr.filter((c) => c.n !== n);
+      it.ch = entry ? [...rest, entry].sort((a, b) => a.n - b.n) : rest;
+      it.updated = now();
+      const t = entry && chTarget(entry);
+      if (t) {
+        if (catBase(t.cat) === 'illuminazione') t.dimmer = { ...(t.dimmer || {}), modulo: it.title, canale: String(n) };
+        else t.ctrl = { ...(t.ctrl || {}), modulo: `${it.title} · ${chTypeLabel(it).toLowerCase()} ${n}` };
+        t.updated = now();
+      }
+      persist(); close(true);
+    };
+    $('#chCancel', dlg).onclick = () => close(false);
+    dlg.onclick = (e) => { if (e.target === dlg) close(false); };
+    if ($('#chClear', dlg)) $('#chClear', dlg).onclick = () => commit(null);
+    $('form', dlg).onsubmit = (e) => {
+      e.preventDefault();
+      const entry = { n, label: $('#chLabel', dlg).value.trim(), to: $('#chTo', dlg).value, note: $('#chNote', dlg).value.trim() };
+      Object.keys(entry).forEach((k) => { if (entry[k] === '') delete entry[k]; });
+      commit(entry.label || entry.to || entry.note ? entry : null);
+    };
+    setTimeout(() => $('#chLabel', dlg).focus(), 30);
+  });
+}
+// Sezione «Canali / uscite» nella scheda
+function chPanelHtml(it) {
+  const list = chList(it);
+  const base = catBase(it.cat);
+  if (!list.length && !['domotica', 'rack', 'impianti'].includes(base) && !it.rack) return '';
+  return `<section class="panel sect-ch" data-sect="ch"><h2>🎚️ Canali / uscite</h2>
+    ${list.length ? `<ul class="chlist">${list.map((c) => { const t = chTarget(c); return `<li>
+      <span class="chn">${c.n}</span>
+      <span class="chl">${chName(c) ? `<b>${esc(chName(c))}</b>` : '<span class="hint">senza etichetta</span>'}${t ? ` <a href="#/item/${esc(t.id)}">${catOf(t.cat).icon} ${esc(t.title)}${t.room ? ' · ' + esc(t.room) : ''}</a>` : ''}${c.note ? `<small>${esc(c.note)}</small>` : ''}</span>
+      <button type="button" class="btn tiny" data-ched="${c.n}" aria-label="Modifica canale ${c.n}">✏️</button></li>`; }).join('')}</ul>` : '<div class="hint">Nessun canale. Aggiungine uno se il modulo ha uscite da etichettare.</div>'}
+    <div class="actions"><button type="button" class="btn small" id="chAdd">＋ Canale</button>${list.length ? '<button type="button" class="btn small" id="chDel">− Ultimo canale</button>' : ''}</div>
+  </section>`;
+}
+function wireChPanel(it, rerender) {
+  document.querySelectorAll('[data-ched]').forEach((b) => b.onclick = async () => { if (await openChDialog(it, Number(b.dataset.ched))) rerender(); });
+  const add = $('#chAdd'); if (add) add.onclick = async () => { if (await openChDialog(it, chCount(it) + 1)) rerender(); };
+  const del = $('#chDel'); if (del) del.onclick = () => {
+    const n = chCount(it), c = (it.ch || []).find((x) => x.n === n);
+    if (CH_MODELS[(it.model || '').toUpperCase()] >= n && !c) return toast('Il modello ha questi canali: non si possono togliere');
+    if (c && !confirm(`Togliere il canale ${n} «${chName(c) || ''}»?`)) return;
+    it.ch = (it.ch || []).filter((x) => x.n !== n); it.updated = new Date().toISOString(); persist(); rerender();
+  };
+}
+
 // Una volta sola: luci con script che mancavano sulla mappa (posizioni stimate, da ritoccare)
 const SEED_POS2 = {
   'luce-salone-netparete': [66, 64], 'luce-salone-t5': [63, 84], 'luce-salone-corridoio': [40, 44], 'luce-salone-campana-fluo': [40, 71],
@@ -660,7 +795,7 @@ function migrateLightPos2() {
 
 // colonne affiancate per i dispositivi sulla stessa mensola
 function rackLayout(list) {
-  const placed = list.filter((i) => i.rack.u).sort((a, b) => a.rack.u - b.rack.u || (a.title || '').localeCompare(b.title || ''));
+  const placed = list.filter((i) => i.rack.u).sort((a, b) => a.rack.u - b.rack.u || (a.rack.col || 99) - (b.rack.col || 99) || (a.title || '').localeCompare(b.title || ''));
   const cols = [];   // per ogni dispositivo: indice colonna
   const out = placed.map((it) => ({ it, top: it.rack.u, bot: it.rack.u + (it.rack.h || 1) - 1 }));
   out.forEach((o) => {
@@ -676,6 +811,8 @@ function renderRack() {
   ui.rackId = racks.some((r) => r.id === ui.rackId) ? ui.rackId : racks[0].id;
   ui.rackSide = ui.rackSide || 'fronte';
   const R = rackOf(ui.rackId);
+  const din = isDin(R);
+  const uName = din ? 'Fila' : 'U';
   $('#pageTitle').textContent = '🗄️ Rack';
   const inRack = data.items.filter((i) => i.rack && i.rack.id === R.id);
   const sideList = inRack.filter((i) => (i.rack.side || 'fronte') === ui.rackSide);
@@ -688,26 +825,28 @@ function renderRack() {
     <div class="chips">${racks.map((r) => `<button class="chip ${r.id === R.id ? 'active' : ''}" data-rk="${esc(r.id)}">${esc(r.name)}</button>`).join('')}</div>
     <div class="mapbar">
       <div class="chips"><button class="chip ${ui.rackSide === 'fronte' ? 'active' : ''}" data-rs="fronte">Fronte</button><button class="chip ${ui.rackSide === 'retro' ? 'active' : ''}" data-rs="retro">Retro</button></div>
-      <span class="hint">${R.units}U · ${usedU.size} occupate · ${R.units - usedU.size} libere</span>
+      <span class="hint">${din ? `Quadro DIN · ${R.units} file · ${lay.length} moduli · tocca un canale per etichettarlo` : `${R.units}U · ${usedU.size} occupate · ${R.units - usedU.size} libere`}</span>
       <button class="btn small ${editing ? 'primary' : ''}" id="bRackEdit">${editing ? '✔ Fine' : '✋ Modifica'}</button>
     </div>
-    <div class="rack" style="--units:${R.units}">
-      ${Array.from({ length: R.units }, (_, k) => k + 1).map((u) => `<div class="ru ${usedU.has(u) ? '' : 'free'}" style="grid-row:${u}"><span class="un">${u}</span>${usedU.has(u) ? '' : `<span class="ufree">${editing ? '＋' : ''}</span>`}</div>`).join('')}
-      ${lay.map((o) => `<div class="rdev ${dotClass(o.it).replace(/k-\w+/, '')} ${o.bot === o.top ? 'u1' : ''}" data-rid="${esc(o.it.id)}" style="grid-row:${o.top} / span ${o.bot - o.top + 1};--c:${o.col};--n:${o.ncol}" title="${esc(o.it.title)} · ${o.top === o.bot ? 'U' + o.top : 'U' + o.top + '–U' + o.bot}">
-        <span class="rthumb" data-rth="${esc(o.it.id)}">${catOf(o.it.cat).icon}</span>
-        <span class="rtxt"><b>${esc(o.it.title)}</b><small>${esc([o.it.brand, o.it.model].filter(Boolean).join(' '))}</small></span>
-        ${o.it.status && o.it.status !== 'ok' ? `<span class="badge ${statusOf(o.it.status).cls}">${esc(statusOf(o.it.status).label)}</span>` : ''}
-        ${editing ? `<span class="rctl"><button type="button" class="btn tiny" data-rup="${esc(o.it.id)}" aria-label="Su">▲</button><button type="button" class="btn tiny" data-rdn="${esc(o.it.id)}" aria-label="Giù">▼</button><button type="button" class="btn tiny" data-rhp="${esc(o.it.id)}" aria-label="Più alto">＋U</button><button type="button" class="btn tiny" data-rhm="${esc(o.it.id)}" aria-label="Meno alto">−U</button><button type="button" class="btn tiny danger" data-rrm="${esc(o.it.id)}" aria-label="Togli">✕</button></span>` : ''}
+    <div class="rack ${din ? 'din' : ''}" style="--units:${R.units}">
+      ${Array.from({ length: R.units }, (_, k) => k + 1).map((u) => `<div class="ru ${usedU.has(u) ? '' : 'free'}" style="grid-row:${u}"><span class="un">${din ? 'F' + u : u}</span>${usedU.has(u) ? '' : `<span class="ufree">${editing ? '＋' : ''}</span>`}</div>`).join('')}
+      ${lay.map((o) => `<div class="rdev ${dotClass(o.it).replace(/k-\w+/, '')} ${o.bot === o.top ? 'u1' : ''}" data-rid="${esc(o.it.id)}" style="grid-row:${o.top} / span ${o.bot - o.top + 1};--c:${o.col};--n:${o.ncol}" title="${esc(o.it.title)} · ${esc(rackLabel(o.it))}">
+        ${din ? '<span class="rhead">' : ''}<span class="rthumb" data-rth="${esc(o.it.id)}">${catOf(o.it.cat).icon}</span>
+        <span class="rtxt"><b>${esc(din ? dinShort(o.it) : o.it.title)}</b><small>${esc(din ? o.it.model || catOf(o.it.cat).label : [o.it.brand, o.it.model].filter(Boolean).join(' '))}</small></span>
+        ${o.it.status && o.it.status !== 'ok' ? `<span class="badge ${statusOf(o.it.status).cls}">${esc(statusOf(o.it.status).label)}</span>` : ''}${din ? '</span>' : ''}
+        ${din && chCount(o.it) ? `<span class="rchs">${chList(o.it).map((c) => `<button type="button" class="rch ${chName(c) ? 'set' : ''}" data-rch="${esc(o.it.id)}" data-n="${c.n}" title="${esc(chTypeLabel(o.it))} ${c.n}${chName(c) ? ': ' + esc(chName(c)) : ' – tocca per etichettare'}"><i>${c.n}</i>${esc(chName(c) || '—')}</button>`).join('')}</span>` : ''}
+        ${editing && din ? `<span class="rctl"><button type="button" class="btn tiny" data-rup="${esc(o.it.id)}" aria-label="Fila sopra">▲</button><button type="button" class="btn tiny" data-rdn="${esc(o.it.id)}" aria-label="Fila sotto">▼</button><button type="button" class="btn tiny" data-rlf="${esc(o.it.id)}" aria-label="A sinistra">◀</button><button type="button" class="btn tiny" data-rrt="${esc(o.it.id)}" aria-label="A destra">▶</button><button type="button" class="btn tiny danger" data-rrm="${esc(o.it.id)}" aria-label="Togli">✕</button></span>` : ''}
+        ${editing && !din ? `<span class="rctl"><button type="button" class="btn tiny" data-rup="${esc(o.it.id)}" aria-label="Su">▲</button><button type="button" class="btn tiny" data-rdn="${esc(o.it.id)}" aria-label="Giù">▼</button><button type="button" class="btn tiny" data-rhp="${esc(o.it.id)}" aria-label="Più alto">＋U</button><button type="button" class="btn tiny" data-rhm="${esc(o.it.id)}" aria-label="Meno alto">−U</button><button type="button" class="btn tiny danger" data-rrm="${esc(o.it.id)}" aria-label="Togli">✕</button></span>` : ''}
       </div>`).join('')}
     </div>
     ${unplaced.length ? `<div class="panel"><h2>Da posizionare in questo rack</h2><div class="tiles items">${unplaced.map((i) => tileHtml(i, i.rack.side === 'retro' ? 'Retro' : '')).join('')}</div>
       <p class="hint">Apri la scheda → ✏️ Modifica → «🗄️ Posizione nel rack», oppure usa ✋ Modifica qui sopra.</p></div>` : ''}
     ${editing ? `<div class="panel"><h2>Aggiungi al rack</h2>
       <div class="qform"><select id="rkAdd" class="grow"><option value="">Scegli una scheda…</option>${[...unplaced, ...candidates].map((i) => `<option value="${esc(i.id)}">${catOf(i.cat).iconText} ${esc(i.title)}${i.room ? ' · ' + esc(i.room) : ''}</option>`).join('')}</select>
-      <input id="rkU" placeholder="U (dall'alto)" inputmode="numeric" style="max-width:110px"><input id="rkH" placeholder="Altezza U" inputmode="numeric" value="1" style="max-width:100px">
+      <input id="rkU" placeholder="${din ? 'Fila (dall\'alto)' : 'U (dall\'alto)'}" inputmode="numeric" style="max-width:120px">${din ? '' : '<input id="rkH" placeholder="Altezza U" inputmode="numeric" value="1" style="max-width:100px">'}
       <button type="button" class="btn small primary" id="rkAddBtn">Aggiungi</button></div>
-      <p class="hint">Lato: ${ui.rackSide}. Puoi anche toccare una U libera (＋) per sceglierla.</p></div>
-      <div class="actions"><button type="button" class="btn small" id="rkEditRack">⚙️ Nome e numero di U</button><button type="button" class="btn small" id="rkNew">＋ Nuovo rack</button></div>` : ''}`;
+      <p class="hint">Lato: ${ui.rackSide}. ${din ? 'Il modulo va in fondo a destra nella fila; poi spostalo con ◀ ▶.' : 'Puoi anche toccare una U libera (＋) per sceglierla.'}</p></div>
+      <div class="actions"><button type="button" class="btn small" id="rkEditRack">⚙️ Nome e numero di ${din ? 'file' : 'U'}</button><button type="button" class="btn small" id="rkNew">＋ Nuovo rack</button></div>` : ''}`;
   // miniature: prima foto della scheda
   lay.forEach((o) => { const ph = (o.it.photos || [])[0]; if (ph) photoSrc(ph).then((s) => { const el = $(`[data-rth="${o.it.id}"]`); if (el && s) el.innerHTML = `<img src="${s}" alt="">`; }).catch(() => {}); });
   const save = () => { persist(); renderRack(); };
@@ -717,29 +856,39 @@ function renderRack() {
   $('#bRackEdit').onclick = () => { ui.rackEdit = !editing; renderRack(); };
   $('#app').querySelectorAll('[data-rid]').forEach((d) => d.onclick = (e) => { if (e.target.closest('button')) return; go(`/item/${d.dataset.rid}`); });
   const touch = (it) => { it.updated = new Date().toISOString(); };
-  $('#app').querySelectorAll('[data-rup]').forEach((b) => b.onclick = () => { const it = get(b.dataset.rup); if (it.rack.u > 1) { it.rack.u--; touch(it); save(); } });
-  $('#app').querySelectorAll('[data-rdn]').forEach((b) => b.onclick = () => { const it = get(b.dataset.rdn); if (it.rack.u + (it.rack.h || 1) - 1 < R.units) { it.rack.u++; touch(it); save(); } });
+  $('#app').querySelectorAll('[data-rch]').forEach((b) => b.onclick = async (e) => { e.stopPropagation(); if (await openChDialog(get(b.dataset.rch), Number(b.dataset.n))) renderRack(); });
+  // quadro DIN: ordine nella fila
+  const rowOf = (u) => lay.filter((o) => o.top === u).map((o) => o.it);
+  const renum = (row) => row.forEach((x, k) => { if (x.rack.col !== k + 1) { x.rack.col = k + 1; touch(x); } });
+  const nextCol = (u, side) => 1 + Math.max(0, ...data.items.filter((x) => x.rack && x.rack.id === R.id && x.rack.u === u && (x.rack.side || 'fronte') === side).map((x) => x.rack.col || 0));
+  const moveCol = (id, d) => { const it = get(id), row = rowOf(it.rack.u), k = row.indexOf(it), j = k + d; if (j < 0 || j >= row.length) return; [row[k], row[j]] = [row[j], row[k]]; renum(row); touch(it); save(); };
+  const moveRow = (id, d) => { const it = get(id), u = it.rack.u + d; if (u < 1 || u > R.units) return; const old = rowOf(it.rack.u).filter((x) => x !== it); it.rack.col = nextCol(u, it.rack.side || 'fronte'); it.rack.u = u; renum(old); touch(it); save(); };
+  $('#app').querySelectorAll('[data-rlf]').forEach((b) => b.onclick = () => moveCol(b.dataset.rlf, -1));
+  $('#app').querySelectorAll('[data-rrt]').forEach((b) => b.onclick = () => moveCol(b.dataset.rrt, 1));
+  $('#app').querySelectorAll('[data-rup]').forEach((b) => b.onclick = () => { if (din) return moveRow(b.dataset.rup, -1); const it = get(b.dataset.rup); if (it.rack.u > 1) { it.rack.u--; touch(it); save(); } });
+  $('#app').querySelectorAll('[data-rdn]').forEach((b) => b.onclick = () => { if (din) return moveRow(b.dataset.rdn, 1); const it = get(b.dataset.rdn); if (it.rack.u + (it.rack.h || 1) - 1 < R.units) { it.rack.u++; touch(it); save(); } });
   $('#app').querySelectorAll('[data-rhp]').forEach((b) => b.onclick = () => { const it = get(b.dataset.rhp); if (it.rack.u + (it.rack.h || 1) - 1 < R.units) { it.rack.h = (it.rack.h || 1) + 1; touch(it); save(); } });
   $('#app').querySelectorAll('[data-rhm]').forEach((b) => b.onclick = () => { const it = get(b.dataset.rhm); if ((it.rack.h || 1) > 1) { it.rack.h--; touch(it); save(); } });
   $('#app').querySelectorAll('[data-rrm]').forEach((b) => b.onclick = () => { const it = get(b.dataset.rrm); if (confirm(`Togliere «${it.title}» dal rack?`)) { delete it.rack; touch(it); save(); } });
   if (editing) {
     $('#app').querySelectorAll('.ru.free').forEach((r) => r.onclick = () => { $('#rkU').value = r.style.gridRow.split(' ')[0]; $('#rkAdd').focus(); });
     $('#rkAddBtn').onclick = () => {
-      const it = get($('#rkAdd').value), u = parseInt($('#rkU').value, 10), h = Math.max(1, parseInt($('#rkH').value, 10) || 1);
+      const it = get($('#rkAdd').value), u = parseInt($('#rkU').value, 10), h = din ? 1 : Math.max(1, parseInt($('#rkH').value, 10) || 1);
       if (!it) return toast('Scegli una scheda');
-      if (!(u >= 1 && u + h - 1 <= R.units)) return toast(`U non valida: da 1 a ${R.units}`);
-      it.rack = { id: R.id, side: ui.rackSide, u, h }; touch(it); save(); toast(`${it.title} in ${rackLabel(it)}`);
+      if (!(u >= 1 && u + h - 1 <= R.units)) return toast(`${uName} non valida: da 1 a ${R.units}`);
+      it.rack = { id: R.id, side: ui.rackSide, u, h, ...(din ? { col: nextCol(u, ui.rackSide) } : {}) }; touch(it); save(); toast(`${it.title} in ${rackLabel(it)}`);
     };
     $('#rkEditRack').onclick = () => {
       const name = (prompt('Nome del rack:', R.name) || '').trim(); if (!name) return;
-      const units = parseInt(prompt('Numero di unità (U):', R.units), 10); if (!(units >= 1 && units <= 60)) return toast('Numero di U non valido');
+      const units = parseInt(prompt(din ? 'Numero di file del quadro:' : 'Numero di unità (U):', R.units), 10); if (!(units >= 1 && units <= 60)) return toast('Numero non valido');
       data.racks = racksAll().map((r) => (r.id === R.id ? { ...r, name, units } : r)); save();
     };
     $('#rkNew').onclick = () => {
       const name = (prompt('Nome del nuovo rack:') || '').trim(); if (!name) return;
-      const units = parseInt(prompt('Numero di unità (U):', '12'), 10) || 12;
+      const asDin = confirm('È un quadro DIN, con più moduli affiancati sulla stessa fila?\n\nOK = quadro DIN · Annulla = rack a unità (U)');
+      const units = parseInt(prompt(asDin ? 'Numero di file:' : 'Numero di unità (U):', asDin ? '4' : '12'), 10) || (asDin ? 4 : 12);
       const id = 'r' + Date.now().toString(36);
-      data.racks = [...racksAll(), { id, name, units }]; ui.rackId = id; save();
+      data.racks = [...racksAll(), { id, name, units, ...(asDin ? { type: 'din' } : {}) }]; ui.rackId = id; save();
     };
   }
 }
@@ -754,11 +903,13 @@ function editRackHtml(it) {
       <div class="field"><label>Lato</label><select id="erSide"><option value="fronte">Fronte</option><option value="retro" ${p.side === 'retro' ? 'selected' : ''}>Retro</option></select></div>
       <div class="field"><label>Unità di partenza (U1 = in alto)</label><input id="erU" inputmode="numeric" value="${esc(p.u || '')}" placeholder="es. 5"></div>
       <div class="field"><label>Altezza (in U)</label><input id="erH" inputmode="numeric" value="${esc(p.h || '')}" placeholder="es. 2"></div>
-    </div></details>`;
+      <div class="field"><label>Posizione nella fila (solo quadri DIN, 1 = sinistra)</label><input id="erC" inputmode="numeric" value="${esc(p.col || '')}" placeholder="es. 2"></div>
+    </div><p class="hint">Nei quadri DIN «Unità di partenza» è il numero della fila (1 = in alto).</p></details>`;
 }
 function readRackForm() {
   const sel = $('#erRack'); if (!sel) return undefined;
   if (!sel.value) return null;
-  const u = parseInt($('#erU').value, 10), h = parseInt($('#erH').value, 10);
-  return { id: sel.value, side: $('#erSide').value, ...(u > 0 ? { u, h: h > 0 ? h : 1 } : {}) };
+  const u = parseInt($('#erU').value, 10), h = parseInt($('#erH').value, 10), col = parseInt(($('#erC') || {}).value, 10);
+  const d = isDin(rackOf(sel.value));
+  return { id: sel.value, side: $('#erSide').value, ...(u > 0 ? { u, h: d ? 1 : h > 0 ? h : 1 } : {}), ...(d && col > 0 ? { col } : {}) };
 }

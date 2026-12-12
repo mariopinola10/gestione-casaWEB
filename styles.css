@@ -1066,6 +1066,40 @@ img.cico { width: 1.15em; height: 1.15em; object-fit: contain; vertical-align: -
 .rack .rdev.u1 .rtxt small { display: none; }
 .rack .rdev.u1 .rthumb { min-height: 0; height: 22px; font-size: 14px; }
 /* le etichette accanto al titolo non possono mai schiacciarlo */
-.itile .tb { max-width: 45%; min-width: 0; }
+.itile .tb { max-width: 45%; min-width: 0; flex: 0 0 auto; }
 .itile .tb .badge { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .itile .tt b { overflow-wrap: break-word; word-break: normal; }
+
+/* ---------- Quadro DIN (v1.17): più moduli per fila, canali etichettabili ---------- */
+.rack.din { --uh: auto; grid-template-rows: repeat(var(--units), minmax(64px, auto)); max-width: 980px; background: #c9ced4; border-color: #9aa3ad; }
+.rack.din .ru { color: #4d5661; border-top-color: rgba(0, 0, 0, .12); align-items: flex-start; padding-top: 6px; }
+.rack.din .ru.free .ufree { height: 52px; border-color: rgba(0, 0, 0, .15); color: #6b7480; }
+.rack.din .rdev { flex-direction: column; align-items: stretch; gap: 4px; padding: 5px 6px; margin-top: 5px; margin-bottom: 5px; align-self: stretch;
+  background: linear-gradient(#2b2f35, #1d2025); border-color: #11151a; }
+.rack.din .rdev .rhead { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rack.din .rdev .rthumb { width: 28px; height: 28px; min-height: 0; font-size: 15px; }
+.rack.din .rdev .rtxt b { font-size: 12.5px; color: #7cf29a; font-variant-numeric: tabular-nums; }
+.rack.din .rdev .rtxt small { display: block; }
+.rack.din .rchs { display: flex; flex-wrap: wrap; gap: 3px; }
+.rack.din .rch { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; min-width: 0; font: inherit; font-size: 11px; line-height: 1.2;
+  padding: 2px 6px 2px 2px; border-radius: 4px; border: 1px dashed #59616c; background: transparent; color: #8d97a3; cursor: pointer; }
+.rack.din .rch i { font-style: normal; flex: 0 0 auto; min-width: 16px; text-align: center; border-radius: 3px; background: #3a414c; color: #dfe5eb; font-size: 10px; padding: 1px 2px; }
+.rack.din .rch.set { border: 1px solid #c8a54a; background: #f4f1e6; color: #222; }
+.rack.din .rch.set i { background: #c8a54a; color: #fff; }
+.rack.din .rch:hover { border-color: var(--accent); }
+.rack.din .rch { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
+.rack.din .rdev .rctl { position: static; transform: none; align-self: flex-end; }
+@media (max-width: 700px) {
+  .rack.din { grid-template-columns: 24px 1fr; }
+  .rack.din .rdev { padding: 4px; gap: 3px; }
+  .rack.din .rdev .rthumb { display: none; }
+  .rack.din .rdev .rtxt b { font-size: 11.5px; }
+  .rack.din .rdev .rtxt small { font-size: 10px; }
+  .rack.din .rch { font-size: 10px; padding-right: 4px; }
+}
+/* lista canali nella scheda */
+.chlist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.chlist li { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); }
+.chlist .chn { flex: 0 0 auto; width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center; background: #c8a54a; color: #fff; font-weight: 700; font-size: 13px; }
+.chlist .chl { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.chlist .chl small { color: var(--muted, #6b7480); }

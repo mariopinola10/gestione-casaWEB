@@ -5,7 +5,7 @@
  */
 'use strict';
 
-const APP_VERSION = '1.16.2';
+const APP_VERSION = '1.17.0';
 const LS_DATA = 'casa.data.v1';
 const LS_CFG = 'casa.cfg.v1';
 const LS_META = 'casa.meta.v1';
@@ -380,12 +380,12 @@ function applySeeds() {
   data.seeds = data.seeds || [];
   const posAdded = applySeedPositions();
   const add = SEEDS.filter((x) => !data.seeds.includes(x.id));
-  if (!add.length) return (migrateCtrlIp() | migrateRacks() | migrateLightPos2()) || posAdded || migr;
+  if (!add.length) return (migrateCtrlIp() | migrateRacks() | migrateLightPos2() | migrateDinPanel()) || posAdded || migr;
   add.forEach((x) => {
     if (!data.items.some((i) => i.id === x.id)) data.items.push({ ...JSON.parse(JSON.stringify(x)), house: data.houses[0], updated: new Date().toISOString() });
     data.seeds.push(x.id);
   });
-  migrateCtrlIp(); migrateRacks(); migrateLightPos2();
+  migrateCtrlIp(); migrateRacks(); migrateLightPos2(); migrateDinPanel();
   return true;
 }
 
@@ -926,6 +926,9 @@ function relationsOf(it) {
   // interventi: l'oggetto mostra chi ci ha lavorato, il fornitore mostra gli oggetti su cui è intervenuto
   (it.log || []).forEach((l) => { const p = byItem(resolveBy(l.by)); if (p) add(p, 'Intervento di'); });
   if (isPerson(it)) worksBy(it).forEach(({ it: x }) => add(x, 'Intervento'));
+  // canali dei moduli: il modulo mostra cosa comanda, la luce/persiana mostra da quale modulo è comandata
+  (it.ch || []).forEach((c) => add(byId(c.to), `${chTypeLabel(it)} ${c.n}`));
+  chDrivers(it).forEach(({ m, c }) => add(m, `Comandata da · ${chTypeLabel(m).toLowerCase()} ${c.n}`));
   if (it.cat === 'fornitori') {
     const n = it.title.trim().toLowerCase();
     data.items.forEach((i) => { if ([i.supplier, i.lamp && i.lamp.fornitore].some((x) => x && x.trim().toLowerCase() === n)) add(i, 'Acquisto'); });
@@ -1204,7 +1207,7 @@ function renderItem(id) {
       ${kvHtml(rows)}
       ${mapMini}
     </section>
-    ${elecHtml}${autoHtml}${worksHtml}${mediaHtml}${logHtml}${notesHtml}${procHtml}
+    ${elecHtml}${autoHtml}${chPanelHtml(it)}${worksHtml}${mediaHtml}${logHtml}${notesHtml}${procHtml}
     ${extraHtml}${otherHtml}${dishesHtml}${specsHtml}${linksHtml}${relHtml}
     <div class="actionbar">
       <button class="btn primary" id="bEdit">✏️ Modifica</button>
@@ -1231,6 +1234,7 @@ function renderItem(id) {
   }));
   $('#app').querySelectorAll('[data-g]').forEach((b) => b.onclick = () => openGallery(galItems, Number(b.dataset.g)));
   if (it.pos && data.map) mapImageSrc().then((s) => { const im = $('#miniImg'); if (im && s) im.src = s; }).catch(() => {});
+  wireChPanel(it, () => renderItem(id));
   $('#app').querySelectorAll('[data-gorack]').forEach((a) => a.onclick = () => { ui.rackId = a.dataset.gorack; ui.rackSide = (it.rack && it.rack.side) || 'fronte'; });
   if ($('#bPlace')) $('#bPlace').onclick = () => { ui.placeId = it.id; go('/mappa'); };
   if ($('#miniMap')) $('#miniMap').onclick = () => { ui.focusId = it.id; go('/mappa'); };
